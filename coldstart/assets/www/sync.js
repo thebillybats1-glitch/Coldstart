@@ -4,8 +4,8 @@
   /* -------------------- Supabase Configuration -------------------- */
   // Set your Supabase project credentials here, or configure them at runtime
   // in Settings -> Cloud Sync (stored in localStorage["coldstart_supabase_cfg"]).
-  const SUPABASE_URL = "";
-  const SUPABASE_ANON_KEY = "";
+  const SUPABASE_URL = "https://mtxfljrfkrvemasdxoqk.supabase.co";
+  const SUPABASE_ANON_KEY = "sb_publishable_hxA-rmSXVAAjTRo0cxnT4w_Cr62pJi5";
 
   const CFG_STORAGE_KEY = "coldstart_supabase_cfg";
   const AUTH_STORAGE_KEY = "coldstart_auth";
