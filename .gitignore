@@ -1,0 +1,21 @@
+# Local Android SDK / signing tools
+platform-tools/
+platform-tools-latest-windows.zip
+*.jar
+
+# Built APKs & signatures
+*.apk
+*.idsig
+
+# Unrelated decompiled APK workspace
+decoded-app/
+
+# Apktool temporary build artifacts
+coldstart/build/
+coldstart/dist/
+
+# OS & editor files
+.DS_Store
+Thumbs.db
+.vscode/
+.idea/
