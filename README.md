@@ -1,4 +1,4 @@
-# Sinhala Conversation Translator (v1)
+# Sinhaline — Sinhala Conversation Translator (v1)
 
 A mobile-first web app (PWA) for **Android (Chromium-based browsers)** that helps an English speaker (such as an international student or tourist in Sri Lanka) follow and participate in spoken Sinhala & Singlish conversations:
 
@@ -11,7 +11,7 @@ A mobile-first web app (PWA) for **Android (Chromium-based browsers)** that help
 
 - **Phase 0 (Complete):** Architecture & Phase 1 speech test plan approved.
 - **Phase 1 (Complete):** Speech benchmark CLI (`npm run bench`), Sinhala NFC CER/WER metrics, Colab benchmark notebook, and 15-clip baseline results recorded in [Phase 1 Results](docs/PHASE1_RESULTS.md).
-- **Phase 2 (Built):** Mobile-first React + Tailwind frontend (`src/`) + backend serverless API (`api/`, `lib/api/`, `lib/llm/`, `lib/stt/`) with swappable STT (`gemini-flash-audio` default, optional `sinhaspeech-http`, Groq, Azure) and swappable LLM (`gemini` default, optional `anthropic`).
+- **Phase 2 (Complete & Deployed):** Mobile-first React + Tailwind frontend (`src/`) + backend serverless API (`api/`, `lib/api/`, `lib/llm/`, `lib/stt/`) with swappable STT (`gemini-flash-audio` default, optional `sinhaspeech-http`, Groq, Azure) and swappable LLM (`gemini` default, optional `anthropic`), deployed and verified live on Vercel.
 
 ## Documentation
 

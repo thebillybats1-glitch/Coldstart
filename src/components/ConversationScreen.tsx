@@ -185,7 +185,7 @@ export function ConversationScreen({
           {conversation.note ? (
             <p className="truncate text-xs text-teal-700">{conversation.note}</p>
           ) : (
-            <p className="text-[11px] text-stone-500">Sinhala ↔ English</p>
+            <p className="text-[11px] text-stone-500">Sinhaline · Sinhala ↔ English</p>
           )}
         </div>
 

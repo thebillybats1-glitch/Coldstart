@@ -1,13 +1,13 @@
-# Architecture: Sinhala Conversation Translator (v1)
+# Architecture: Sinhaline — Sinhala Conversation Translator (v1)
 
-> **Status:** Phase 0 Approved — Ready for Phase 1 (Standalone Repo: `sinhala-translator`)  
+> **Status:** Phase 0 Approved — Ready for Phase 1 (Standalone Repo: `Sinhaline`)  
 > **Target:** Mobile-first web app (PWA) for an English speaker following and participating in spoken Sinhala conversations (primary browser target: **Android Chromium**).
 
 ---
 
 ## 1. Overview & Goals
 
-The Sinhala Conversation Translator helps an English speaker follow a live spoken Sinhala conversation and respond naturally without needing to read or type Sinhala fluently.
+Sinhaline (Sinhala Conversation Translator) helps an English speaker follow a live spoken Sinhala conversation and respond naturally without needing to read or type Sinhala fluently.
 
 ### The 5-Step Push-to-Talk Loop
 
