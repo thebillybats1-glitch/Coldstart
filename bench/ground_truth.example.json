@@ -1,0 +1,52 @@
+[
+  {
+    "id": "01_slow_clear_01",
+    "file": "clips/01_slow_clear_01.webm",
+    "category": "slow_clear",
+    "speaker": "tester_1",
+    "format": "webm",
+    "referenceSinhala": "ඔයා හෙට උදේ කීයටද එන්නේ",
+    "expectedMeaningEn": "What time are you coming tomorrow morning?",
+    "notes": "Quiet room, clear slow speech"
+  },
+  {
+    "id": "02_fast_casual_01",
+    "file": "clips/02_fast_casual_01.webm",
+    "category": "fast_casual",
+    "speaker": "tester_1",
+    "format": "webm",
+    "referenceSinhala": "අනේ මට දැන් යන්න ඕනෙ පරක්කු වෙනවා",
+    "expectedMeaningEn": "Oh, I have to go now, it's getting late.",
+    "notes": "Natural fast everyday Colombo speed"
+  },
+  {
+    "id": "03_singlish_mixed_01",
+    "file": "clips/03_singlish_mixed_01.webm",
+    "category": "singlish_mixed",
+    "speaker": "tester_2",
+    "format": "webm",
+    "referenceSinhala": "මගේ bus එක miss වුණා ඒ නිසා office යන්න late වෙනවා",
+    "expectedMeaningEn": "I missed my bus so I'll be late getting to the office.",
+    "notes": "Mixed Sinhala + English words"
+  },
+  {
+    "id": "04_noisy_01",
+    "file": "clips/04_noisy_01.webm",
+    "category": "noisy",
+    "speaker": "tester_2",
+    "format": "webm",
+    "referenceSinhala": "මේ පාරෙන් ගියාම ඉක්මනට යන්න පුළුවන්ද",
+    "expectedMeaningEn": "If we go down this road, can we get there faster?",
+    "notes": "Recorded near fan or street traffic"
+  },
+  {
+    "id": "05_short_numbers_names_01",
+    "file": "clips/05_short_numbers_names_01.webm",
+    "category": "short_numbers_names",
+    "speaker": "tester_1",
+    "format": "webm",
+    "referenceSinhala": "රුපියල් එක්දහස් පන්සියයක් විතරයි",
+    "expectedMeaningEn": "Only about one thousand five hundred rupees.",
+    "notes": "Short phrase with price/number"
+  }
+]
