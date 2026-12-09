@@ -13,6 +13,7 @@ bench/clips/*
 !bench/clips/.gitkeep
 bench/results/*
 !bench/results/.gitkeep
+bench/ground_truth.json
 
 # OS & logs
 *.log

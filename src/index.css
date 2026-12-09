@@ -1,0 +1,37 @@
+@import "tailwindcss";
+
+@layer base {
+  html,
+  body,
+  #root {
+    height: 100%;
+    font-family: "Inter", system-ui, -apple-system, sans-serif;
+    -webkit-tap-highlight-color: transparent;
+  }
+}
+
+.font-sinhala {
+  font-family: "Noto Sans Sinhala", "Iskoola Pota", sans-serif;
+}
+
+.no-touch-callout {
+  touch-action: none;
+  user-select: none;
+  -webkit-user-select: none;
+  -webkit-touch-callout: none;
+}
+
+.text-scale-S {
+  --si-base: 0.9375rem;
+  --en-base: 0.875rem;
+}
+
+.text-scale-M {
+  --si-base: 1.0625rem;
+  --en-base: 0.9375rem;
+}
+
+.text-scale-L {
+  --si-base: 1.25rem;
+  --en-base: 1.0625rem;
+}
