@@ -1,27 +1,35 @@
 import React, { useEffect, useRef, useState } from "react";
 import {
   AlertTriangle,
+  AudioLines,
   History,
   Keyboard,
+  Languages,
   MessageSquarePlus,
   Mic,
+  Pause,
+  Play,
   Settings,
   ShieldCheck,
   Sparkles,
+  Square,
   WifiOff,
   X
 } from "lucide-react";
 import type {
   AppSettings,
   Conversation,
+  InputMode,
   PresetId,
   SuggestedReply,
-  Turn
+  Turn,
+  VadSensitivity
 } from "../../shared/types";
-import type { AppErrorState } from "../App";
+import type { AppErrorState, LiveListenState } from "../App";
 import { startAudioRecording, type ActiveRecording } from "../lib/audio";
 import { triggerHaptic } from "../lib/haptics";
 import { CONVERSATION_PRESETS } from "../lib/presets";
+import { VAD_SENSITIVITY_PRESETS } from "../lib/vad";
 import { SinhalineLogo } from "./SinhalineLogo";
 
 interface ConversationScreenProps {
@@ -38,6 +46,7 @@ interface ConversationScreenProps {
   onOpenSettings: () => void;
   onApplyPreset: (presetId: PresetId) => void;
   onSelectTurn: (turn: Turn) => void;
+  onDismissTurn: (turnId: string) => void;
   onSelectSuggestedReply: (reply: SuggestedReply) => void;
   onOpenCustomReply: () => void;
   onRecordedAudio: (blob: Blob, mimeType: string, durationMs: number) => Promise<void>;
@@ -45,7 +54,17 @@ interface ConversationScreenProps {
   onSubmitTypedSinhala: (sinhalaText: string) => Promise<void>;
   rerecordTurnId: string | null;
   onCancelRerecord: () => void;
+  inputMode: InputMode;
+  onChangeInputMode: (mode: InputMode) => void;
+  liveState: LiveListenState;
+  liveGeminiAvailable: boolean;
+  onStartLiveListen: () => void;
+  onStopLiveListen: () => void;
+  onToggleLivePause: () => void;
+  onChangeVadSensitivity: (sensitivity: VadSensitivity) => void;
 }
+
+const SENSITIVITY_OPTIONS: readonly VadSensitivity[] = ["quiet", "balanced", "noisy"];
 
 function formatTimer(seconds: number): string {
   const mins = Math.floor(seconds / 60);
@@ -67,13 +86,22 @@ export function ConversationScreen({
   onOpenSettings,
   onApplyPreset,
   onSelectTurn,
+  onDismissTurn,
   onSelectSuggestedReply,
   onOpenCustomReply,
   onRecordedAudio,
   onRecordStart,
   onSubmitTypedSinhala,
   rerecordTurnId,
-  onCancelRerecord
+  onCancelRerecord,
+  inputMode,
+  onChangeInputMode,
+  liveState,
+  liveGeminiAvailable,
+  onStartLiveListen,
+  onStopLiveListen,
+  onToggleLivePause,
+  onChangeVadSensitivity
 }: ConversationScreenProps) {
   const [isRecording, setIsRecording] = useState(false);
   const [elapsedSec, setElapsedSec] = useState(0);
@@ -88,7 +116,7 @@ export function ConversationScreen({
 
   useEffect(() => {
     threadEndRef.current?.scrollIntoView({ behavior: "smooth" });
-  }, [conversation.turns.length, busyLabel]);
+  }, [conversation.turns.length, busyLabel, liveState.pendingCount]);
 
   useEffect(() => {
     if (!isRecording) {
@@ -253,7 +281,7 @@ export function ConversationScreen({
               <div className="flex-1 space-y-1">
                 <p className="font-semibold">Live conversation reminder</p>
                 <p className="leading-relaxed text-teal-900">
-                  Audio is recorded only while you hold the button and discarded after transcription. Ask the other person if they are okay with using a translator, and avoid sensitive passwords or bank details on free tiers.
+                  Audio is recorded only while you hold the button or while Live Listen is active, and is discarded after transcription. Ask the other person if they are okay with using a translator, and avoid sensitive passwords or bank details on free tiers.
                 </p>
               </div>
               <button
@@ -278,7 +306,7 @@ export function ConversationScreen({
                 Ready to translate
               </p>
               <p className="mt-1 text-xs leading-relaxed text-stone-500">
-                Hold the button below while someone speaks Sinhala or Singlish.
+                Hold to talk for one turn at a time, or switch to Live Listen for hands-free translation.
               </p>
             </div>
             <div className="space-y-1.5 pt-1">
@@ -310,6 +338,48 @@ export function ConversationScreen({
 
         {conversation.turns.map((turn) => {
           const isThem = turn.speaker === "them";
+          const isTranscribing = turn.status === "transcribing";
+          const isTranslating = turn.status === "translating";
+          const isError = turn.status === "error";
+
+          if (isThem && isTranscribing) {
+            return (
+              <div key={turn.id} className="flex justify-start" role="status" aria-live="polite">
+                <div className="max-w-[88%] rounded-2xl rounded-tl-sm border border-teal-200 bg-white px-3.5 py-2.5 shadow-xs">
+                  <div className="mb-1 flex items-center gap-1.5 text-[11px] text-teal-700">
+                    <span className="h-2 w-2 animate-pulse rounded-full bg-teal-600" />
+                    <span className="font-medium">Live · Transcribing speech...</span>
+                  </div>
+                  <div className="h-4 w-40 animate-pulse rounded bg-stone-100" />
+                </div>
+              </div>
+            );
+          }
+
+          if (isThem && isError && !turn.sinhalaText) {
+            return (
+              <div key={turn.id} className="flex justify-start">
+                <div className="flex max-w-[88%] items-start gap-2 rounded-2xl rounded-tl-sm border border-rose-200 bg-rose-50 px-3.5 py-2.5 text-xs text-rose-800 shadow-xs">
+                  <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0 text-rose-600" />
+                  <div className="flex-1">
+                    <p className="font-medium">Live clip could not be transcribed</p>
+                    {turn.errorMessage && (
+                      <p className="mt-0.5 text-[11px] text-rose-700">{turn.errorMessage}</p>
+                    )}
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => onDismissTurn(turn.id)}
+                    aria-label="Dismiss failed clip"
+                    className="rounded p-0.5 text-rose-600 hover:bg-rose-100"
+                  >
+                    <X className="h-3.5 w-3.5" />
+                  </button>
+                </div>
+              </div>
+            );
+          }
+
           return (
             <div
               key={turn.id}
@@ -318,7 +388,8 @@ export function ConversationScreen({
               <button
                 type="button"
                 onClick={() => onSelectTurn(turn)}
-                className={`max-w-[88%] rounded-2xl px-3.5 py-2.5 text-left shadow-xs transition active:scale-[0.99] ${
+                disabled={isTranslating}
+                className={`max-w-[88%] rounded-2xl px-3.5 py-2.5 text-left shadow-xs transition active:scale-[0.99] disabled:active:scale-100 ${
                   isThem
                     ? "rounded-tl-sm border border-stone-200 bg-white text-stone-900"
                     : "rounded-tr-sm bg-teal-700 text-white"
@@ -326,7 +397,11 @@ export function ConversationScreen({
               >
                 <div className="mb-1 flex flex-wrap items-center justify-between gap-1.5 text-[11px] opacity-85">
                   <span className="font-medium">
-                    {isThem ? "Them (Sinhala)" : `You (${turn.register ?? "polite"})`}
+                    {isThem
+                      ? turn.captureMode === "live"
+                        ? "Them · Live"
+                        : "Them (Sinhala)"
+                      : `You (${turn.register ?? "polite"})`}
                   </span>
                   <div className="flex flex-wrap items-center gap-1">
                     {isThem && turn.fallbackFrom && (
@@ -349,25 +424,38 @@ export function ConversationScreen({
                 {isThem ? (
                   <>
                     <p
-                      className="font-sinhala leading-relaxed text-stone-900"
+                      className="font-sinhala whitespace-pre-line leading-relaxed text-stone-900"
                       style={{ fontSize: "var(--si-base)" }}
                     >
                       {turn.sinhalaText}
                     </p>
-                    <p
-                      className="mt-1.5 border-t border-stone-100 pt-1.5 font-medium leading-snug text-stone-800"
-                      style={{ fontSize: "var(--en-base)" }}
-                    >
-                      {turn.englishText}
-                    </p>
+                    {isTranslating ? (
+                      <div className="mt-1.5 flex items-center gap-2 border-t border-stone-100 pt-1.5 text-xs text-teal-700">
+                        <span className="h-2 w-2 animate-pulse rounded-full bg-teal-600" />
+                        <span>Translating to English...</span>
+                      </div>
+                    ) : isError ? (
+                      <p className="mt-1.5 border-t border-rose-100 pt-1.5 text-xs text-rose-700">
+                        {turn.errorMessage || "Translation failed — tap to retry."}
+                      </p>
+                    ) : (
+                      <p
+                        className="mt-1.5 whitespace-pre-line border-t border-stone-100 pt-1.5 font-medium leading-snug text-stone-800"
+                        style={{ fontSize: "var(--en-base)" }}
+                      >
+                        {turn.englishText}
+                      </p>
+                    )}
                     {turn.uncertaintyNote && (
                       <p className="mt-1 text-xs text-amber-700">
                         {turn.uncertaintyNote}
                       </p>
                     )}
-                    <p className="mt-1 text-[10px] text-stone-400">
-                      Tap to edit Sinhala or re-record
-                    </p>
+                    {!isTranslating && (
+                      <p className="mt-1 text-[10px] text-stone-400">
+                        Tap to edit Sinhala or re-record
+                      </p>
+                    )}
                   </>
                 ) : (
                   <>
@@ -504,33 +592,220 @@ export function ConversationScreen({
           </form>
         )}
 
-        {/* Large Hold-to-Record Button */}
-        <button
-          type="button"
-          disabled={Boolean(busyLabel) || !isOnline}
-          onPointerDown={beginHold}
-          onPointerUp={finishHold}
-          onPointerCancel={finishHold}
-          onContextMenu={(e) => e.preventDefault()}
-          className={`no-touch-callout flex h-20 w-full items-center justify-center gap-3 rounded-2xl px-4 text-base font-semibold shadow-sm transition ${
-            isRecording
-              ? "scale-[0.99] bg-rose-600 text-white ring-4 ring-rose-200"
-              : "bg-teal-700 text-white hover:bg-teal-800 active:scale-[0.99] active:bg-teal-900 disabled:opacity-55"
-          }`}
-        >
-          <Mic className={`h-6 w-6 shrink-0 ${isRecording ? "animate-pulse" : ""}`} />
-          <span className="truncate">
-            {isRecording
-              ? `Recording ${formatTimer(elapsedSec)} / 1:00 — Release`
-              : !isOnline
-                ? "Offline — Reconnect to Record"
-                : busyLabel
-                  ? busyLabel
-                  : rerecordTurnId
-                    ? "Hold to Re-record"
-                    : "Hold to Record Sinhala"}
-          </span>
-        </button>
+        {/* Input Mode Switcher: Hold to Talk vs Hands-Free Live Listen */}
+        {!rerecordTurnId && (
+          <div
+            role="tablist"
+            aria-label="Recording mode"
+            className="grid grid-cols-2 gap-1 rounded-xl bg-stone-100 p-1"
+          >
+            <button
+              type="button"
+              role="tab"
+              aria-selected={inputMode === "ptt"}
+              disabled={isRecording}
+              onClick={() => onChangeInputMode("ptt")}
+              className={`flex min-h-9 items-center justify-center gap-1.5 rounded-lg text-xs font-semibold transition ${
+                inputMode === "ptt"
+                  ? "bg-white text-stone-900 shadow-xs"
+                  : "text-stone-600 hover:text-stone-900"
+              }`}
+            >
+              <Mic className="h-3.5 w-3.5" />
+              <span>Hold to Talk</span>
+            </button>
+            <button
+              type="button"
+              role="tab"
+              aria-selected={inputMode === "live"}
+              disabled={isRecording}
+              onClick={() => onChangeInputMode("live")}
+              className={`flex min-h-9 items-center justify-center gap-1.5 rounded-lg text-xs font-semibold transition ${
+                inputMode === "live"
+                  ? "bg-white text-teal-800 shadow-xs"
+                  : "text-stone-600 hover:text-stone-900"
+              }`}
+            >
+              <AudioLines
+                className={`h-3.5 w-3.5 ${liveState.active && !liveState.paused ? "animate-pulse text-teal-700" : ""}`}
+              />
+              <span>Live Listen</span>
+              {liveState.active && (
+                <span className="h-2 w-2 rounded-full bg-rose-500" aria-hidden="true" />
+              )}
+            </button>
+          </div>
+        )}
+
+        {inputMode === "live" && !rerecordTurnId ? (
+          <div className="space-y-2">
+            {/* Compact Live VAD Controls: Mic Sensitivity + Bilingual EN/SI Toggle */}
+            <div className="flex flex-wrap items-center justify-between gap-1.5">
+              <div
+                className="inline-flex items-center gap-1 rounded-full border border-stone-200 bg-stone-50 p-0.5"
+                role="group"
+                aria-label="Microphone sensitivity"
+              >
+                {SENSITIVITY_OPTIONS.map((sens) => {
+                  const active = settings.vadSensitivity === sens;
+                  return (
+                    <button
+                      key={sens}
+                      type="button"
+                      onClick={() => onChangeVadSensitivity(sens)}
+                      className={`min-h-7 rounded-full px-2.5 text-[11px] font-medium transition ${
+                        active
+                          ? "bg-teal-700 text-white"
+                          : "text-stone-600 hover:text-stone-900"
+                      }`}
+                    >
+                      {VAD_SENSITIVITY_PRESETS[sens].shortLabel}
+                    </button>
+                  );
+                })}
+              </div>
+
+              <span
+                title="Live Listen routes chunks to Gemini Flash Audio to separate overlapping English & Sinhala speech while preserving Modal credits"
+                className="inline-flex min-h-8 items-center gap-1 rounded-full border border-sky-200 bg-sky-50 px-2.5 text-[11px] font-medium text-sky-900"
+              >
+                <Languages className="h-3.5 w-3.5" />
+                <span>Gemini EN+SI</span>
+              </span>
+            </div>
+
+            {/* Live Listen Primary Action Bar (80px tall) */}
+            {!liveState.active ? (
+              <button
+                type="button"
+                disabled={
+                  !isOnline ||
+                  !liveGeminiAvailable ||
+                  liveState.starting ||
+                  Boolean(busyLabel)
+                }
+                onClick={onStartLiveListen}
+                className="flex h-20 w-full flex-col items-center justify-center gap-0.5 rounded-2xl bg-teal-700 px-4 text-white shadow-sm transition hover:bg-teal-800 active:scale-[0.99] active:bg-teal-900 disabled:opacity-55"
+              >
+                <div className="flex items-center gap-2 text-base font-semibold">
+                  <AudioLines className="h-6 w-6 shrink-0" />
+                  <span>
+                    {!isOnline
+                      ? "Offline — Reconnect for Live Listen"
+                      : !liveGeminiAvailable
+                        ? "Gemini Audio Not Configured"
+                        : liveState.starting
+                          ? "Starting Microphone..."
+                          : "Start Live Listen"}
+                  </span>
+                </div>
+                <span className="text-[11px] text-teal-100">
+                  Hands-free VAD via Gemini · separates overlapping EN &amp; SI
+                </span>
+              </button>
+            ) : (
+              <div className="flex items-stretch gap-2">
+                <button
+                  type="button"
+                  onClick={onStopLiveListen}
+                  className={`relative flex h-20 flex-1 flex-col items-center justify-center gap-1 overflow-hidden rounded-2xl px-3 text-white shadow-sm transition active:scale-[0.99] ${
+                    liveState.paused
+                      ? "bg-stone-700 hover:bg-stone-800"
+                      : liveState.isSpeaking
+                        ? "bg-rose-600 ring-4 ring-rose-200"
+                        : "bg-teal-700 hover:bg-teal-800"
+                  }`}
+                >
+                  <div className="flex items-center gap-2 text-sm font-semibold">
+                    <Square className="h-4 w-4 shrink-0 fill-current" />
+                    <span className="truncate">
+                      {liveState.paused
+                        ? "Live Paused — Tap to Stop"
+                        : liveState.mutedByTts
+                          ? "Muted for Read-Aloud — Stop"
+                          : liveState.isSpeaking
+                            ? `Hearing Speech (${Math.max(1, Math.round(liveState.activeSpeechMs / 1000))}s) — Stop`
+                            : "Listening Live — Tap to Stop"}
+                    </span>
+                  </div>
+
+                  {/* Real-time VAD audio level meter */}
+                  <div className="flex w-full max-w-[210px] items-center gap-2">
+                    <div className="h-1.5 flex-1 overflow-hidden rounded-full bg-white/25">
+                      <div
+                        className="h-full rounded-full bg-white transition-[width] duration-75"
+                        style={{
+                          width: `${Math.round(
+                            Math.max(
+                              liveState.paused || liveState.mutedByTts ? 0 : 4,
+                              liveState.level * 100
+                            )
+                          )}%`
+                        }}
+                      />
+                    </div>
+                    {liveState.pendingCount > 0 && (
+                      <span className="shrink-0 rounded-full bg-black/20 px-1.5 py-0.5 text-[10px] font-medium">
+                        {liveState.pendingCount} in queue
+                      </span>
+                    )}
+                  </div>
+                </button>
+
+                <button
+                  type="button"
+                  onClick={onToggleLivePause}
+                  aria-label={liveState.paused ? "Resume Live Listen" : "Pause Live Listen"}
+                  className={`flex h-20 w-20 shrink-0 flex-col items-center justify-center gap-1 rounded-2xl border text-xs font-semibold shadow-xs transition active:scale-[0.98] ${
+                    liveState.paused
+                      ? "border-teal-300 bg-teal-50 text-teal-900 hover:bg-teal-100"
+                      : "border-stone-200 bg-stone-100 text-stone-800 hover:bg-stone-200"
+                  }`}
+                >
+                  {liveState.paused ? (
+                    <>
+                      <Play className="h-5 w-5" />
+                      <span>Resume</span>
+                    </>
+                  ) : (
+                    <>
+                      <Pause className="h-5 w-5" />
+                      <span>Pause</span>
+                    </>
+                  )}
+                </button>
+              </div>
+            )}
+          </div>
+        ) : (
+          /* Large Hold-to-Record Button */
+          <button
+            type="button"
+            disabled={Boolean(busyLabel) || !isOnline}
+            onPointerDown={beginHold}
+            onPointerUp={finishHold}
+            onPointerCancel={finishHold}
+            onContextMenu={(e) => e.preventDefault()}
+            className={`no-touch-callout flex h-20 w-full items-center justify-center gap-3 rounded-2xl px-4 text-base font-semibold shadow-sm transition ${
+              isRecording
+                ? "scale-[0.99] bg-rose-600 text-white ring-4 ring-rose-200"
+                : "bg-teal-700 text-white hover:bg-teal-800 active:scale-[0.99] active:bg-teal-900 disabled:opacity-55"
+            }`}
+          >
+            <Mic className={`h-6 w-6 shrink-0 ${isRecording ? "animate-pulse" : ""}`} />
+            <span className="truncate">
+              {isRecording
+                ? `Recording ${formatTimer(elapsedSec)} / 1:00 — Release`
+                : !isOnline
+                  ? "Offline — Reconnect to Record"
+                  : busyLabel
+                    ? busyLabel
+                    : rerecordTurnId
+                      ? "Hold to Re-record"
+                      : "Hold to Record Sinhala"}
+            </span>
+          </button>
+        )}
 
         <p className="text-center text-[11px] text-stone-400">
           Translations may contain errors. Verify prices, times, and important details.

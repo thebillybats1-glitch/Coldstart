@@ -1,4 +1,4 @@
-export type LanguageHint = "si" | "si-en";
+export type LanguageHint = "si" | "si-en" | "si-en-live";
 
 export type EngineId =
   | "groq-whisper-v3"

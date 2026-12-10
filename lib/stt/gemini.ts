@@ -238,6 +238,23 @@ export class GeminiFlashAudioAdapter implements SpeechToText {
 }
 
 function buildTranscriptionPrompt(languageHint?: LanguageHint): string {
+  if (languageHint === "si-en-live") {
+    return [
+      "Transcribe the attached live conversation audio clip verbatim.",
+      "This audio comes from a hands-free room/street microphone where English and Sinhala (or Singlish) speakers may alternate rapidly or talk over each other (overlapping speech).",
+      "Rules:",
+      "- Separate overlapping or alternating Sinhala/Singlish speech and English speech onto separate lines using [SI] and [EN] tags whenever both appear in the same clip:",
+      "  [SI] <verbatim Sinhala/Singlish speech in Sinhala Unicode script + natural English loanwords>",
+      "  [EN] <verbatim English speaker speech in English>",
+      "- If only a single Sinhala or Singlish speaker is talking (including everyday English loanwords inside a Sinhala sentence), output that verbatim transcript cleanly without extra tags.",
+      "- If only pure English speech is present, prefix it with [EN] on a single line.",
+      "- CRITICAL: Use ONLY Sinhala Unicode script (සිංහල, U+0D80–U+0DFF) and English Latin letters (A–Z). NEVER output Telugu, Kannada, Tamil, Malayalam, or Devanagari/Hindi characters, even if the clip is short or noisy.",
+      "- Do NOT translate Sinhala into English.",
+      "- Do NOT add explanations, commentary, markdown, quotes, or timestamps.",
+      "- Output ONLY the verbatim transcript text. If the audio is silent, background noise, or completely unintelligible, return an empty string."
+    ].join("\n");
+  }
+
   const modeNote =
     languageHint === "si-en"
       ? "The speaker is using spoken Sinhala mixed with English loanwords (Singlish)."

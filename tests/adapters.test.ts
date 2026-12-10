@@ -311,6 +311,41 @@ describe("GeminiFlashAudioAdapter", () => {
     expect(seenPrompt).toContain("NEVER output Telugu, Kannada");
   });
 
+  it("uses overlapping English/Sinhala separation prompt for si-en-live hint", async () => {
+    let seenPrompt = "";
+    const mockFetch = vi.fn(async (_url: string | URL | Request, init?: RequestInit) => {
+      const body = JSON.parse(String(init?.body)) as {
+        contents: Array<{ parts: Array<{ text?: string }> }>;
+      };
+      seenPrompt = body.contents[0]?.parts[0]?.text ?? "";
+      return new Response(
+        JSON.stringify({
+          candidates: [
+            {
+              content: {
+                parts: [{ text: "[SI] කීයද යන්නේ?\n[EN] How much to Fort?" }]
+              }
+            }
+          ]
+        }),
+        { status: 200 }
+      );
+    });
+
+    const adapter = new GeminiFlashAudioAdapter({
+      apiKey: "AQ.live-test",
+      fetchFn: mockFetch
+    });
+
+    const res = await adapter.transcribe(SAMPLE_AUDIO, "audio/wav", {
+      languageHint: "si-en-live"
+    });
+    expect(seenPrompt).toContain("overlapping speech");
+    expect(seenPrompt).toContain("[SI]");
+    expect(seenPrompt).toContain("[EN]");
+    expect(res.text).toBe("[SI] කීයද යන්නේ?\n[EN] How much to Fort?");
+  });
+
   it("throws SERVER_ERROR when HTTP 503 persists across all retry attempts", async () => {
     const mockFetch = vi.fn(
       async () =>

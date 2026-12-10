@@ -223,7 +223,8 @@ export async function handleTranscribe(
   const rawHint =
     url.searchParams.get("languageHint")?.trim() ||
     getHeaderString(req, "x-language-hint")?.trim();
-  const languageHint: LanguageHint = rawHint === "si" ? "si" : "si-en";
+  const languageHint: LanguageHint =
+    rawHint === "si" ? "si" : rawHint === "si-en-live" ? "si-en-live" : "si-en";
   const mimeType = getHeaderString(req, "content-type") || "audio/webm";
 
   let audioBytes: Uint8Array;

@@ -30,6 +30,16 @@ describe("LLM prompt builder & helpers", () => {
     expect(userPrompt).toContain("<transcript>");
   });
 
+  it("instructs translator to preserve separated [SI] and [EN] overlapping speech", () => {
+    const { systemPrompt } = buildTranslateAndSuggestPrompts({
+      sinhalaText: "[SI] රුපියල් පන්සීයයි\n[EN] Wait, is that with the meter?",
+      history: []
+    });
+    expect(systemPrompt).toContain("OVERLAPPING SPEECH");
+    expect(systemPrompt).toContain("[SI]");
+    expect(systemPrompt).toContain("[EN]");
+  });
+
   it("strips markdown JSON code fences cleanly", () => {
     expect(stripJsonCodeFences("```json\n{\"a\":1}\n```")).toBe("{\"a\":1}");
   });

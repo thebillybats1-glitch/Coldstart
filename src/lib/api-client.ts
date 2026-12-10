@@ -58,7 +58,7 @@ export async function transcribeAudio(params: {
   blob: Blob;
   mimeType: string;
   engine?: string;
-  languageHint?: "si" | "si-en";
+  languageHint?: "si" | "si-en" | "si-en-live";
   accessCode?: string;
 }): Promise<TranscribeResponse> {
   const query = new URLSearchParams();

@@ -1,6 +1,7 @@
 import React, { useEffect, useState } from "react";
 import {
   ArrowLeft,
+  AudioLines,
   CheckCircle2,
   Download,
   Lock,
@@ -11,9 +12,11 @@ import type {
   AppSettings,
   HealthResponse,
   ReplyRegister,
-  TextSize
+  TextSize,
+  VadSensitivity
 } from "../../shared/types";
 import { getSinhalaTtsStatus, subscribeVoicesChanged } from "../lib/tts";
+import { VAD_SENSITIVITY_PRESETS } from "../lib/vad";
 import { SinhalineLogo } from "./SinhalineLogo";
 
 interface SettingsScreenProps {
@@ -29,6 +32,7 @@ interface SettingsScreenProps {
 
 const TEXT_SIZES: readonly TextSize[] = ["S", "M", "L"];
 const REGISTERS: readonly ReplyRegister[] = ["casual", "polite", "formal"];
+const VAD_SENSITIVITIES: readonly VadSensitivity[] = ["quiet", "balanced", "noisy"];
 
 export function SettingsScreen({
   settings,
@@ -170,6 +174,46 @@ export function SettingsScreen({
               </option>
             ))}
           </select>
+        </section>
+
+        {/* Live Listen (Hands-Free VAD) */}
+        <section className="rounded-2xl border border-stone-200 bg-white p-4 shadow-xs space-y-4">
+          <div className="flex items-center gap-2 text-sm font-semibold text-stone-900">
+            <AudioLines className="h-4 w-4 text-teal-700" />
+            <span>Live Listen (Hands-Free)</span>
+          </div>
+
+          <div className="space-y-1.5">
+            <p className="text-xs font-semibold text-stone-800">
+              Voice Detection Sensitivity
+            </p>
+            <div className="grid grid-cols-3 gap-2">
+              {VAD_SENSITIVITIES.map((sens) => (
+                <button
+                  key={sens}
+                  type="button"
+                  onClick={() => update({ vadSensitivity: sens })}
+                  className={`min-h-11 rounded-xl text-xs font-semibold ${
+                    settings.vadSensitivity === sens
+                      ? "bg-teal-700 text-white"
+                      : "border border-stone-200 bg-stone-50 text-stone-700"
+                  }`}
+                >
+                  {VAD_SENSITIVITY_PRESETS[sens].shortLabel}
+                </button>
+              ))}
+            </div>
+            <p className="text-xs text-stone-500">
+              {VAD_SENSITIVITY_PRESETS[settings.vadSensitivity].description}
+            </p>
+          </div>
+
+          <div className="rounded-xl border border-sky-100 bg-sky-50/70 p-3 text-xs leading-relaxed text-sky-950">
+            <p className="font-semibold">Engine Routing</p>
+            <p className="mt-0.5 text-sky-900">
+              Hold-to-Record uses <span className="font-medium">sinhaspeech-http</span> by default for highest Sinhala accuracy. Live Listen routes VAD chunks to <span className="font-medium">gemini-flash-audio</span> to separate overlapping English &amp; Sinhala speech and preserve Modal GPU credits.
+            </p>
+          </div>
         </section>
 
         {/* Display Preferences */}

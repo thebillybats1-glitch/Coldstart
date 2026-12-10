@@ -31,6 +31,7 @@ export interface Turn {
   originalSinhalaText?: string;
   register?: ReplyRegister;
   status?: TurnStatus;
+  captureMode?: InputMode;
   errorMessage?: string;
 }
 
@@ -98,10 +99,15 @@ export interface ToSinhalaResponse {
 
 export type TextSize = "S" | "M" | "L";
 
+export type VadSensitivity = "quiet" | "balanced" | "noisy";
+
+export type InputMode = "ptt" | "live";
+
 export interface AppSettings {
   sttEngine: string;
   showSinglish: boolean;
   textSize: TextSize;
   accessCode: string;
   defaultRegister: ReplyRegister;
+  vadSensitivity: VadSensitivity;
 }

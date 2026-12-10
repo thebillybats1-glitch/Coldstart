@@ -4,10 +4,12 @@ import type {
   Conversation,
   HealthResponse,
   HistoryTurn,
+  InputMode,
   PresetId,
   ReplyRegister,
   SuggestedReply,
-  Turn
+  Turn,
+  VadSensitivity
 } from "../shared/types";
 import { ConversationScreen } from "./components/ConversationScreen";
 import { HistoryScreen } from "./components/HistoryScreen";
@@ -23,6 +25,11 @@ import {
   warmupStt
 } from "./lib/api-client";
 import { triggerHaptic } from "./lib/haptics";
+import {
+  startLiveVadSession,
+  type LiveVadSession
+} from "./lib/live-audio";
+import { LiveTurnQueue } from "./lib/live-queue";
 import { getPresetById } from "./lib/presets";
 import {
   clearAllAppData,
@@ -46,6 +53,28 @@ export interface AppErrorState {
   isAuthError?: boolean;
 }
 
+export interface LiveListenState {
+  active: boolean;
+  paused: boolean;
+  starting: boolean;
+  isSpeaking: boolean;
+  mutedByTts: boolean;
+  level: number;
+  activeSpeechMs: number;
+  pendingCount: number;
+}
+
+const INITIAL_LIVE_STATE: LiveListenState = {
+  active: false,
+  paused: false,
+  starting: false,
+  isSpeaking: false,
+  mutedByTts: false,
+  level: 0,
+  activeSpeechMs: 0,
+  pendingCount: 0
+};
+
 function makeTurnId(): string {
   return typeof crypto !== "undefined" && typeof crypto.randomUUID === "function"
     ? crypto.randomUUID()
@@ -54,7 +83,15 @@ function makeTurnId(): string {
 
 function buildHistoryWindow(turns: readonly Turn[], excludeTurnId?: string): HistoryTurn[] {
   return turns
-    .filter((t) => t.id !== excludeTurnId && t.status !== "error")
+    .filter(
+      (t) =>
+        t.id !== excludeTurnId &&
+        t.status !== "error" &&
+        t.status !== "transcribing" &&
+        t.status !== "translating" &&
+        t.sinhalaText.trim().length > 0 &&
+        t.englishText.trim().length > 0
+    )
     .slice(-10)
     .map((t) => ({
       speaker: t.speaker,
@@ -118,7 +155,11 @@ export function App() {
   const [busyLabel, setBusyLabel] = useState<string | null>(null);
   const [errorState, setErrorState] = useState<AppErrorState | null>(null);
   const [rerecordTurnId, setRerecordTurnId] = useState<string | null>(null);
+  const [inputMode, setInputMode] = useState<InputMode>("ptt");
+  const [liveState, setLiveState] = useState<LiveListenState>(INITIAL_LIVE_STATE);
   const lastWarmupRef = useRef(0);
+  const liveSessionRef = useRef<LiveVadSession | null>(null);
+  const liveQueueRef = useRef<LiveTurnQueue | null>(null);
   const { canInstall, isInstalled, promptInstall } = usePwaInstall();
 
   const activeConversation = useMemo(() => {
@@ -126,6 +167,14 @@ export function App() {
       conversations.find((c) => c.id === activeId) ?? conversations[0]!
     );
   }, [conversations, activeId]);
+
+  // Keep refs synchronized so async Live Listen queue callbacks never read stale closures
+  const activeConversationRef = useRef<Conversation>(activeConversation);
+  activeConversationRef.current = activeConversation;
+  const settingsRef = useRef<AppSettings>(settings);
+  settingsRef.current = settings;
+  const healthRef = useRef<HealthResponse | null>(health);
+  healthRef.current = health;
 
   useEffect(() => {
     if (activeConversation.id !== activeId) {
@@ -189,13 +238,300 @@ export function App() {
     return () => document.removeEventListener("visibilitychange", onVisibilityChange);
   }, [requestSttWarmup]);
 
-  const updateActiveConversation = (
-    updater: (prev: Conversation) => Conversation
-  ) => {
-    setConversations((prevList) =>
-      prevList.map((c) => (c.id === activeConversation.id ? updater(c) : c))
+  const updateActiveConversation = useCallback(
+    (updater: (prev: Conversation) => Conversation) => {
+      const targetId = activeConversationRef.current.id;
+      activeConversationRef.current = updater(activeConversationRef.current);
+      setConversations((prevList) =>
+        prevList.map((c) => (c.id === targetId ? updater(c) : c))
+      );
+    },
+    []
+  );
+
+  const stopLiveListen = useCallback(
+    async (opts?: { flush?: boolean; disposeQueue?: boolean }) => {
+      const session = liveSessionRef.current;
+      liveSessionRef.current = null;
+      if (session) {
+        await session.stop({ flush: opts?.flush ?? true });
+      }
+      if (opts?.disposeQueue && liveQueueRef.current) {
+        liveQueueRef.current.dispose();
+        liveQueueRef.current = null;
+      }
+      setLiveState((prev) => ({
+        ...INITIAL_LIVE_STATE,
+        pendingCount: opts?.disposeQueue ? 0 : (liveQueueRef.current?.getPendingCount() ?? prev.pendingCount)
+      }));
+    },
+    []
+  );
+
+  const startLiveListen = useCallback(async () => {
+    if (liveSessionRef.current) return;
+    setErrorState(null);
+    if (!isOnline) {
+      triggerHaptic("error");
+      setErrorState({
+        message: "You are offline. Reconnect to use Live Listen."
+      });
+      return;
+    }
+
+    if (
+      healthRef.current &&
+      !healthRef.current.availableEngines.includes("gemini-flash-audio")
+    ) {
+      triggerHaptic("error");
+      setErrorState({
+        message: "Live Listen requires gemini-flash-audio (GEMINI_API_KEY) on the server."
+      });
+      return;
+    }
+
+    // Live Listen routes directly to gemini-flash-audio (does NOT warm up Modal T4)
+    setLiveState((prev) => ({ ...prev, starting: true }));
+
+    const targetConversationId = activeConversationRef.current.id;
+
+    const mutateTargetConversation = (updater: (prev: Conversation) => Conversation) => {
+      if (activeConversationRef.current.id === targetConversationId) {
+        activeConversationRef.current = updater(activeConversationRef.current);
+      }
+      setConversations((prevList) =>
+        prevList.map((c) => (c.id === targetConversationId ? updater(c) : c))
+      );
+    };
+
+    const queue = new LiveTurnQueue(
+      {
+        transcribe: async (segment) => {
+          return transcribeAudio({
+            blob: segment.blob,
+            mimeType: segment.mimeType,
+            engine: "gemini-flash-audio",
+            languageHint: "si-en-live",
+            accessCode: settingsRef.current.accessCode
+          });
+        },
+        translateAndSuggest: async ({ sinhalaText, history, conversationNote }) =>
+          translateAndSuggestApi({
+            sinhalaText,
+            history,
+            conversationNote,
+            accessCode: settingsRef.current.accessCode
+          })
+      },
+      {
+        getHistory: (excludeTurnId) =>
+          buildHistoryWindow(activeConversationRef.current.turns, excludeTurnId),
+        getConversationNote: () => activeConversationRef.current.note,
+        createPlaceholderTurn: ({ id, audioMs }) => {
+          const now = new Date().toISOString();
+          const placeholder: Turn = {
+            id,
+            speaker: "them",
+            createdAt: now,
+            audioMs,
+            sinhalaText: "",
+            englishText: "",
+            status: "transcribing",
+            captureMode: "live"
+          };
+          mutateTargetConversation((conv) => ({
+            ...conv,
+            updatedAt: now,
+            turns: [...conv.turns, placeholder]
+          }));
+        },
+        updateTurnTranscribed: (turnId, stt) => {
+          const now = new Date().toISOString();
+          mutateTargetConversation((conv) => ({
+            ...conv,
+            updatedAt: now,
+            turns: conv.turns.map((t) =>
+              t.id === turnId
+                ? {
+                    ...t,
+                    sinhalaText: stt.text,
+                    originalSinhalaText: stt.text,
+                    sttEngine: stt.engine,
+                    sttConfidence: stt.confidence,
+                    fallbackFrom: stt.fallbackFrom,
+                    fallbackReason: stt.fallbackReason,
+                    status: "translating"
+                  }
+                : t
+            )
+          }));
+        },
+        updateTurnTranslated: (turnId, translated) => {
+          const now = new Date().toISOString();
+          mutateTargetConversation((conv) => ({
+            ...conv,
+            updatedAt: now,
+            turns: conv.turns.map((t) =>
+              t.id === turnId
+                ? {
+                    ...t,
+                    englishText: translated.englishText,
+                    isUncertain: translated.isUncertain,
+                    uncertaintyNote: translated.uncertaintyNote,
+                    status: "ready"
+                  }
+                : t
+            )
+          }));
+          if (activeConversationRef.current.id === targetConversationId) {
+            setSuggestedReplies(translated.suggestedReplies);
+          }
+        },
+        removeTurn: (turnId) => {
+          mutateTargetConversation((conv) => ({
+            ...conv,
+            turns: conv.turns.filter((t) => t.id !== turnId)
+          }));
+        },
+        markTurnError: (turnId, message) => {
+          mutateTargetConversation((conv) => ({
+            ...conv,
+            turns: conv.turns.map((t) =>
+              t.id === turnId
+                ? {
+                    ...t,
+                    status: "error",
+                    errorMessage: message
+                  }
+                : t
+            )
+          }));
+        },
+        onPendingCountChange: (pendingCount) => {
+          setLiveState((prev) => ({ ...prev, pendingCount }));
+        },
+        onAuthError: (message) => {
+          triggerHaptic("error");
+          setErrorState({ message, isAuthError: true });
+          void stopLiveListen({ flush: false, disposeQueue: true });
+        },
+        onNonFatalError: (message) => {
+          setErrorState({ message });
+        }
+      },
+      {
+        maxPending: 4,
+        maxConcurrentStt: 2,
+        makeTurnId,
+        isAuthError: (err) => err instanceof ApiClientError && err.status === 401
+      }
     );
-  };
+
+    liveQueueRef.current = queue;
+
+    try {
+      const session = await startLiveVadSession({
+        sensitivity: settingsRef.current.vadSensitivity,
+        onSegment: (segment) => {
+          queue.enqueue(segment);
+        },
+        onTelemetry: (telemetry) => {
+          setLiveState((prev) => ({
+            ...prev,
+            level: telemetry.level,
+            isSpeaking: telemetry.isSpeaking,
+            mutedByTts: telemetry.mutedByTts,
+            activeSpeechMs: telemetry.activeSpeechMs
+          }));
+        },
+        onError: (message) => {
+          triggerHaptic("error");
+          setErrorState({ message });
+          void stopLiveListen({ flush: false });
+        }
+      });
+
+      liveSessionRef.current = session;
+      triggerHaptic("start");
+      setLiveState((prev) => ({
+        ...prev,
+        active: true,
+        paused: false,
+        starting: false
+      }));
+    } catch (err) {
+      queue.dispose();
+      liveQueueRef.current = null;
+      triggerHaptic("error");
+      setLiveState(INITIAL_LIVE_STATE);
+      setErrorState(toErrorState(err, "Could not start Live Listen."));
+    }
+  }, [isOnline, stopLiveListen]);
+
+  const toggleLivePause = useCallback(() => {
+    const session = liveSessionRef.current;
+    if (!session) return;
+    setLiveState((prev) => {
+      const nextPaused = !prev.paused;
+      session.setPaused(nextPaused);
+      triggerHaptic(nextPaused ? "stop" : "start");
+      return {
+        ...prev,
+        paused: nextPaused,
+        isSpeaking: false,
+        level: 0,
+        activeSpeechMs: 0
+      };
+    });
+  }, []);
+
+  const handleUpdateVadSensitivity = useCallback((vadSensitivity: VadSensitivity) => {
+    setSettings((prev) => ({ ...prev, vadSensitivity }));
+    liveSessionRef.current?.setSensitivity(vadSensitivity);
+  }, []);
+
+  const handleChangeInputMode = useCallback(
+    (nextMode: InputMode) => {
+      if (nextMode === "live") {
+        setRerecordTurnId(null);
+      } else if (liveSessionRef.current) {
+        void stopLiveListen({ flush: true });
+      }
+      setInputMode(nextMode);
+    },
+    [stopLiveListen]
+  );
+
+  // Stop Live Listen automatically when going offline, backgrounding tab, or unmounting
+  useEffect(() => {
+    if (!isOnline && liveSessionRef.current) {
+      void stopLiveListen({ flush: false });
+    }
+  }, [isOnline, stopLiveListen]);
+
+  useEffect(() => {
+    const onVisibility = () => {
+      if (document.visibilityState === "hidden" && liveSessionRef.current) {
+        void stopLiveListen({ flush: true });
+      }
+    };
+    document.addEventListener("visibilitychange", onVisibility);
+    return () => {
+      document.removeEventListener("visibilitychange", onVisibility);
+    };
+  }, [stopLiveListen]);
+
+  useEffect(() => {
+    if (screen !== "conversation" && liveSessionRef.current) {
+      void stopLiveListen({ flush: true });
+    }
+  }, [screen, stopLiveListen]);
+
+  useEffect(() => {
+    return () => {
+      void stopLiveListen({ flush: false, disposeQueue: true });
+    };
+  }, [stopLiveListen]);
 
   const processSinhalaTranscript = async (params: {
     sinhalaText: string;
@@ -386,7 +722,9 @@ export function App() {
                 isUncertain: translated.isUncertain,
                 uncertaintyNote: translated.uncertaintyNote,
                 userEdited: true,
-                originalSinhalaText: t.originalSinhalaText ?? t.sinhalaText
+                originalSinhalaText: t.originalSinhalaText ?? t.sinhalaText,
+                status: "ready",
+                errorMessage: undefined
               }
             : t
         )
@@ -474,6 +812,7 @@ export function App() {
     note: string,
     presetId?: PresetId
   ) => {
+    void stopLiveListen({ flush: false, disposeQueue: true });
     const created = createConversation({
       title,
       note,
@@ -487,6 +826,9 @@ export function App() {
   };
 
   const handleDeleteConversation = (id: string) => {
+    if (activeId === id) {
+      void stopLiveListen({ flush: false, disposeQueue: true });
+    }
     setConversations((prev) => {
       const remaining = prev.filter((c) => c.id !== id);
       if (remaining.length === 0) {
@@ -506,7 +848,15 @@ export function App() {
     });
   };
 
+  const handleDismissErrorTurn = (turnId: string) => {
+    updateActiveConversation((conv) => ({
+      ...conv,
+      turns: conv.turns.filter((t) => t.id !== turnId)
+    }));
+  };
+
   const handleClearAll = () => {
+    void stopLiveListen({ flush: false, disposeQueue: true });
     clearAllAppData();
     const fresh = createConversation();
     setConversations([fresh]);
@@ -516,8 +866,12 @@ export function App() {
     setSuggestedReplies([]);
     setSelectedTurn(null);
     setErrorState(null);
+    setInputMode("ptt");
     setScreen("conversation");
   };
+
+  const liveGeminiAvailable =
+    health === null || health.availableEngines.includes("gemini-flash-audio");
 
   return (
     <div className="mx-auto h-full w-full max-w-md bg-stone-50 shadow-sm sm:border-x sm:border-stone-200">
@@ -538,7 +892,11 @@ export function App() {
           onOpenHistory={() => setScreen("history")}
           onOpenSettings={() => setScreen("settings")}
           onApplyPreset={handleApplyPreset}
-          onSelectTurn={(t) => setSelectedTurn(t)}
+          onSelectTurn={(t) => {
+            if (t.status === "transcribing" || t.status === "translating") return;
+            setSelectedTurn(t);
+          }}
+          onDismissTurn={handleDismissErrorTurn}
           onSelectSuggestedReply={(chip) => {
             setErrorState(null);
             setReplyChip(chip);
@@ -554,6 +912,14 @@ export function App() {
           onSubmitTypedSinhala={handleTypedSinhala}
           rerecordTurnId={rerecordTurnId}
           onCancelRerecord={() => setRerecordTurnId(null)}
+          inputMode={inputMode}
+          onChangeInputMode={handleChangeInputMode}
+          liveState={liveState}
+          liveGeminiAvailable={liveGeminiAvailable}
+          onStartLiveListen={() => void startLiveListen()}
+          onStopLiveListen={() => void stopLiveListen({ flush: true })}
+          onToggleLivePause={toggleLivePause}
+          onChangeVadSensitivity={handleUpdateVadSensitivity}
         />
       )}
 
@@ -578,6 +944,9 @@ export function App() {
           conversations={conversations}
           activeId={activeConversation.id}
           onSelectConversation={(id) => {
+            if (id !== activeConversation.id) {
+              void stopLiveListen({ flush: false, disposeQueue: true });
+            }
             setActiveId(id);
             const selected = conversations.find((c) => c.id === id);
             setSuggestedReplies(
@@ -612,6 +981,10 @@ export function App() {
           onSaveAndRetranslate={handleEditAndRetranslate}
           onStartRerecord={(turnId) => {
             setSelectedTurn(null);
+            if (liveSessionRef.current) {
+              void stopLiveListen({ flush: false });
+            }
+            setInputMode("ptt");
             setRerecordTurnId(turnId);
           }}
         />

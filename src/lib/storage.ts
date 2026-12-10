@@ -15,7 +15,8 @@ export const DEFAULT_SETTINGS: AppSettings = {
   showSinglish: true,
   textSize: "M",
   accessCode: "",
-  defaultRegister: "polite"
+  defaultRegister: "polite",
+  vadSensitivity: "balanced"
 };
 
 export function createConversation(params?: {
