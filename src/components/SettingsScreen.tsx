@@ -3,18 +3,34 @@ import {
   ArrowLeft,
   AudioLines,
   CheckCircle2,
+  Cpu,
   Download,
+  FolderOpen,
+  Globe,
   Lock,
   Trash2,
   Volume2
 } from "lucide-react";
+import {
+  DEFAULT_NLLB_TRANSLATE_MODEL,
+  type OfflineTranslateOverview
+} from "../../lib/llm/offline/model-translator";
+import {
+  DEFAULT_SINHASPEECH_STT_MODEL,
+  type OfflineModelEntry
+} from "../../lib/stt/offline-manifest";
+import type { OfflineSttOverview } from "../../lib/stt/native-whisper";
 import type {
   AppSettings,
+  ConnectivityMode,
   HealthResponse,
   ReplyRegister,
   TextSize,
   VadSensitivity
 } from "../../shared/types";
+import { offlineSttManager } from "../lib/offline-stt";
+import { offlineTranslateManager } from "../lib/offline-translate";
+import { resolveApiBaseUrl } from "../lib/platform";
 import { getSinhalaTtsStatus, subscribeVoicesChanged } from "../lib/tts";
 import { VAD_SENSITIVITY_PRESETS } from "../lib/vad";
 import { SinhalineLogo } from "./SinhalineLogo";
@@ -33,6 +49,11 @@ interface SettingsScreenProps {
 const TEXT_SIZES: readonly TextSize[] = ["S", "M", "L"];
 const REGISTERS: readonly ReplyRegister[] = ["casual", "polite", "formal"];
 const VAD_SENSITIVITIES: readonly VadSensitivity[] = ["quiet", "balanced", "noisy"];
+const CONNECTIVITY_MODES: readonly { id: ConnectivityMode; label: string }[] = [
+  { id: "auto", label: "Auto" },
+  { id: "online", label: "Online" },
+  { id: "offline", label: "Offline" }
+];
 
 export function SettingsScreen({
   settings,
@@ -46,6 +67,25 @@ export function SettingsScreen({
 }: SettingsScreenProps) {
   const [confirmClear, setConfirmClear] = useState(false);
   const [ttsStatus, setTtsStatus] = useState(() => getSinhalaTtsStatus());
+  const [offlineOverview, setOfflineOverview] = useState<OfflineSttOverview | null>(
+    null
+  );
+  const [translateOverview, setTranslateOverview] =
+    useState<OfflineTranslateOverview | null>(null);
+  const [modelUrl, setModelUrl] = useState("");
+  const [translateModelUrl, setTranslateModelUrl] = useState("");
+  const [modelBusy, setModelBusy] = useState<string | null>(null);
+  const [modelError, setModelError] = useState<string | null>(null);
+  const [downloadPercent, setDownloadPercent] = useState<number | null>(null);
+
+  const refreshOfflineOverview = async () => {
+    const [sttNext, translateNext] = await Promise.all([
+      offlineSttManager.getOverview(),
+      offlineTranslateManager.getOverview()
+    ]);
+    setOfflineOverview(sttNext);
+    setTranslateOverview(translateNext);
+  };
 
   useEffect(() => {
     const sync = () => setTtsStatus(getSinhalaTtsStatus());
@@ -53,11 +93,140 @@ export function SettingsScreen({
     return subscribeVoicesChanged(sync);
   }, []);
 
+  useEffect(() => {
+    void refreshOfflineOverview();
+  }, []);
+
+  const formatMb = (bytes?: number) => {
+    if (!bytes || bytes <= 0) return "";
+    return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
+  };
+
+  const handleImportModel = async () => {
+    setModelError(null);
+    setModelBusy("Importing model into app storage...");
+    try {
+      const res = await offlineSttManager.importSttModel({ setActive: true });
+      if (!res.cancelled) {
+        await refreshOfflineOverview();
+      }
+    } catch (err) {
+      setModelError(err instanceof Error ? err.message : "Could not import model file.");
+    } finally {
+      setModelBusy(null);
+    }
+  };
+
+  const handleDownloadModel = async () => {
+    const trimmedUrl = modelUrl.trim();
+    if (!trimmedUrl) return;
+    setModelError(null);
+    setDownloadPercent(0);
+    setModelBusy("Downloading model...");
+    try {
+      const targetEntry: OfflineModelEntry =
+        offlineOverview?.activeModel ?? DEFAULT_SINHASPEECH_STT_MODEL;
+      await offlineSttManager.downloadSttModel({
+        url: trimmedUrl,
+        entry: targetEntry,
+        setActive: true,
+        onProgress: (ev) => {
+          setDownloadPercent(ev.percent);
+        }
+      });
+      setModelUrl("");
+      await refreshOfflineOverview();
+    } catch (err) {
+      setModelError(err instanceof Error ? err.message : "Model download failed.");
+    } finally {
+      setModelBusy(null);
+      setDownloadPercent(null);
+    }
+  };
+
+  const handleLoadOrUnloadModel = async () => {
+    setModelError(null);
+    try {
+      if (offlineOverview?.loadedFilename) {
+        setModelBusy("Unloading model...");
+        await offlineSttManager.unloadModel();
+      } else {
+        setModelBusy("Loading Whisper model into RAM...");
+        await offlineSttManager.loadActiveModel();
+      }
+      await refreshOfflineOverview();
+    } catch (err) {
+      setModelError(err instanceof Error ? err.message : "Failed to change model state.");
+    } finally {
+      setModelBusy(null);
+    }
+  };
+
+  const handleDeleteModel = async (model: OfflineModelEntry) => {
+    setModelError(null);
+    setModelBusy(`Removing ${model.filename}...`);
+    try {
+      await offlineSttManager.deleteSttModel(model);
+      await refreshOfflineOverview();
+    } catch (err) {
+      setModelError(err instanceof Error ? err.message : "Could not delete model.");
+    } finally {
+      setModelBusy(null);
+    }
+  };
+
+  const handleImportTranslateModel = async () => {
+    setModelError(null);
+    setModelBusy("Importing translation model...");
+    try {
+      const res = await offlineTranslateManager.importTranslateModel({
+        setActive: true
+      });
+      if (!res.cancelled) {
+        await refreshOfflineOverview();
+      }
+    } catch (err) {
+      setModelError(
+        err instanceof Error ? err.message : "Could not import translation model."
+      );
+    } finally {
+      setModelBusy(null);
+    }
+  };
+
+  const handleDownloadTranslateModel = async () => {
+    const trimmed = translateModelUrl.trim();
+    if (!trimmed) return;
+    setModelError(null);
+    setDownloadPercent(0);
+    setModelBusy("Downloading translation model...");
+    try {
+      const entry =
+        translateOverview?.activeModel ?? DEFAULT_NLLB_TRANSLATE_MODEL;
+      await offlineTranslateManager.downloadTranslateModel({
+        url: trimmed,
+        entry,
+        setActive: true,
+        onProgress: (ev) => setDownloadPercent(ev.percent)
+      });
+      setTranslateModelUrl("");
+      await refreshOfflineOverview();
+    } catch (err) {
+      setModelError(
+        err instanceof Error ? err.message : "Translation model download failed."
+      );
+    } finally {
+      setModelBusy(null);
+      setDownloadPercent(null);
+    }
+  };
+
   const update = (patch: Partial<AppSettings>) => {
     onUpdateSettings({ ...settings, ...patch });
   };
 
   const engines = health?.availableEngines ?? [];
+  const effectiveApiBase = resolveApiBaseUrl({ override: settings.apiBaseUrl });
 
   return (
     <div className="flex h-full flex-col bg-stone-50">
@@ -209,11 +378,282 @@ export function SettingsScreen({
           </div>
 
           <div className="rounded-xl border border-sky-100 bg-sky-50/70 p-3 text-xs leading-relaxed text-sky-950">
-            <p className="font-semibold">Engine Routing</p>
+            <p className="font-semibold">Engine Routing (Silero ONNX VAD)</p>
             <p className="mt-0.5 text-sky-900">
-              Hold-to-Record uses <span className="font-medium">sinhaspeech-http</span> by default for highest Sinhala accuracy. Live Listen routes VAD chunks to <span className="font-medium">gemini-flash-audio</span> to separate overlapping English &amp; Sinhala speech and preserve Modal GPU credits.
+              When online, Hold-to-Record uses <span className="font-medium">sinhaspeech-http</span> (Modal) while Live Listen routes locally detected Silero VAD chunks to <span className="font-medium">gemini-flash-audio</span> to separate overlapping EN &amp; SI speech and save Modal credits. When offline, both route to on-device Whisper.
             </p>
           </div>
+        </section>
+
+        {/* Connectivity & Backend URL */}
+        <section className="rounded-2xl border border-stone-200 bg-white p-4 shadow-xs space-y-3">
+          <div className="flex items-center gap-2 text-sm font-semibold text-stone-900">
+            <Globe className="h-4 w-4 text-teal-700" />
+            <span>Connectivity &amp; Backend URL</span>
+          </div>
+
+          <div className="space-y-1.5">
+            <p className="text-xs font-semibold text-stone-800">Routing Mode</p>
+            <div className="grid grid-cols-3 gap-2">
+              {CONNECTIVITY_MODES.map((mode) => (
+                <button
+                  key={mode.id}
+                  type="button"
+                  onClick={() => update({ connectivityMode: mode.id })}
+                  className={`min-h-11 rounded-xl text-xs font-semibold ${
+                    settings.connectivityMode === mode.id
+                      ? "bg-teal-700 text-white"
+                      : "border border-stone-200 bg-stone-50 text-stone-700"
+                  }`}
+                >
+                  {mode.label}
+                </button>
+              ))}
+            </div>
+            <p className="text-xs text-stone-500">
+              Auto uses online engines when connected and falls back to on-device offline models when unreachable.
+            </p>
+          </div>
+
+          <div className="space-y-1.5">
+            <label
+              htmlFor="api-base-url"
+              className="block text-xs font-semibold text-stone-800"
+            >
+              API Base URL Override (Optional)
+            </label>
+            <input
+              id="api-base-url"
+              type="url"
+              value={settings.apiBaseUrl}
+              onChange={(e) => update({ apiBaseUrl: e.target.value })}
+              placeholder={
+                effectiveApiBase || "Same origin (/api/...) or https://sinhaline.vercel.app"
+              }
+              className="min-h-11 w-full rounded-xl border border-stone-300 px-3 text-sm focus:border-teal-600 focus:outline-none"
+            />
+            <p className="text-[11px] text-stone-500">
+              Active endpoint:{" "}
+              <span className="font-mono text-stone-700">
+                {effectiveApiBase ? `${effectiveApiBase}/api/*` : "/api/* (same origin)"}
+              </span>
+            </p>
+          </div>
+        </section>
+
+        {/* On-Device Offline Speech Model (Android filesDir/models) */}
+        <section className="rounded-2xl border border-stone-200 bg-white p-4 shadow-xs space-y-3">
+          <div className="flex items-center justify-between gap-2">
+            <div className="flex items-center gap-2 text-sm font-semibold text-stone-900">
+              <Cpu className="h-4 w-4 text-teal-700" />
+              <span>Offline Speech Model (Whisper)</span>
+            </div>
+            <span
+              className={`rounded-full px-2.5 py-0.5 text-[11px] font-semibold ${
+                offlineOverview?.activeModelInstalled && offlineOverview.nativeBackendReady
+                  ? "bg-emerald-50 text-emerald-800"
+                  : offlineOverview?.supported
+                    ? "bg-amber-50 text-amber-800"
+                    : "bg-stone-100 text-stone-600"
+              }`}
+            >
+              {offlineOverview?.activeModelInstalled && offlineOverview.nativeBackendReady
+                ? offlineOverview.loadedFilename
+                  ? "Loaded"
+                  : "Installed"
+                : offlineOverview?.supported
+                  ? "Not Installed"
+                  : "Android APK"}
+            </span>
+          </div>
+
+          {!offlineOverview?.supported ? (
+            <p className="text-xs leading-relaxed text-stone-600">
+              On-device <span className="font-mono">whisper.cpp</span> runs in the Sinhaline Android app and loads quantized SinhaSpeech GGML/GGUF models from internal <span className="font-mono">filesDir/models/manifest.json</span>.
+            </p>
+          ) : (
+            <div className="space-y-3">
+              {offlineOverview.activeModel && (
+                <div className="rounded-xl border border-stone-200 bg-stone-50 p-3 text-xs space-y-1">
+                  <p className="font-semibold text-stone-900">
+                    {offlineOverview.activeModel.name}
+                  </p>
+                  <p className="font-mono text-[11px] text-stone-600">
+                    {offlineOverview.activeModel.filename}
+                    {offlineOverview.activeModel.sizeBytes
+                      ? ` · ${formatMb(offlineOverview.activeModel.sizeBytes)}`
+                      : ""}
+                  </p>
+                  <p className="text-[11px] text-stone-500">
+                    Status:{" "}
+                    {offlineOverview.activeModelInstalled
+                      ? offlineOverview.loadedFilename === offlineOverview.activeModel.filename
+                        ? "Loaded in memory"
+                        : "Installed on device"
+                      : "File missing — import or download once"}
+                  </p>
+                </div>
+              )}
+
+              {!offlineOverview.nativeBackendReady && offlineOverview.backendNote && (
+                <p className="rounded-xl border border-amber-200 bg-amber-50 p-2.5 text-xs text-amber-900">
+                  {offlineOverview.backendNote}
+                </p>
+              )}
+
+              {modelError && (
+                <p className="rounded-xl border border-rose-200 bg-rose-50 p-2.5 text-xs text-rose-800">
+                  {modelError}
+                </p>
+              )}
+
+              {modelBusy && (
+                <div className="space-y-1 text-xs text-teal-800">
+                  <p className="font-medium">
+                    {modelBusy}
+                    {downloadPercent !== null ? ` (${downloadPercent}%)` : ""}
+                  </p>
+                  {downloadPercent !== null && (
+                    <div className="h-1.5 w-full overflow-hidden rounded-full bg-stone-200">
+                      <div
+                        className="h-full rounded-full bg-teal-700 transition-[width]"
+                        style={{ width: `${Math.min(100, Math.max(0, downloadPercent))}%` }}
+                      />
+                    </div>
+                  )}
+                </div>
+              )}
+
+              <div className="flex flex-wrap gap-2">
+                <button
+                  type="button"
+                  disabled={Boolean(modelBusy)}
+                  onClick={() => void handleImportModel()}
+                  className="inline-flex min-h-10 flex-1 items-center justify-center gap-1.5 rounded-xl border border-stone-300 bg-white px-3 text-xs font-semibold text-stone-800 hover:bg-stone-50 disabled:opacity-50"
+                >
+                  <FolderOpen className="h-4 w-4" />
+                  <span>Import .bin / .gguf</span>
+                </button>
+
+                {offlineOverview.activeModelInstalled && offlineOverview.nativeBackendReady && (
+                  <button
+                    type="button"
+                    disabled={Boolean(modelBusy)}
+                    onClick={() => void handleLoadOrUnloadModel()}
+                    className="inline-flex min-h-10 items-center justify-center rounded-xl bg-teal-700 px-3 text-xs font-semibold text-white hover:bg-teal-800 disabled:opacity-50"
+                  >
+                    {offlineOverview.loadedFilename ? "Unload RAM" : "Preload"}
+                  </button>
+                )}
+
+                {offlineOverview.activeModel && offlineOverview.activeModelInstalled && (
+                  <button
+                    type="button"
+                    disabled={Boolean(modelBusy)}
+                    onClick={() => void handleDeleteModel(offlineOverview.activeModel!)}
+                    className="inline-flex min-h-10 items-center justify-center rounded-xl border border-rose-200 bg-rose-50 px-3 text-xs font-semibold text-rose-700 hover:bg-rose-100 disabled:opacity-50"
+                  >
+                    Remove
+                  </button>
+                )}
+              </div>
+
+              <div className="flex gap-2">
+                <input
+                  type="url"
+                  value={modelUrl}
+                  onChange={(e) => setModelUrl(e.target.value)}
+                  placeholder="https://.../ggml-sinhaspeech-small-q5_1.bin"
+                  className="min-h-10 flex-1 rounded-xl border border-stone-300 px-3 text-xs focus:border-teal-600 focus:outline-none"
+                />
+                <button
+                  type="button"
+                  disabled={!modelUrl.trim() || Boolean(modelBusy)}
+                  onClick={() => void handleDownloadModel()}
+                  className="min-h-10 rounded-xl bg-stone-900 px-3 text-xs font-semibold text-white disabled:opacity-50"
+                >
+                  Download
+                </button>
+              </div>
+            </div>
+          )}
+        </section>
+
+        {/* On-Device Offline Translation (Phrasebook + Pluggable NLLB / GGUF) */}
+        <section className="rounded-2xl border border-stone-200 bg-white p-4 shadow-xs space-y-3">
+          <div className="flex items-center justify-between gap-2">
+            <div className="flex items-center gap-2 text-sm font-semibold text-stone-900">
+              <Cpu className="h-4 w-4 text-teal-700" />
+              <span>Offline Translation</span>
+            </div>
+            <span className="rounded-full bg-emerald-50 px-2.5 py-0.5 text-[11px] font-semibold text-emerald-800">
+              {translateOverview?.activeModelInstalled &&
+              translateOverview.nativeBackendReady
+                ? "Model Ready"
+                : "Phrasebook Active"}
+            </span>
+          </div>
+
+          <div className="rounded-xl border border-stone-200 bg-stone-50 p-3 text-xs space-y-1">
+            <p className="font-semibold text-stone-900">
+              Layer 1: Sinhala → Singlish + Sri Lanka Phrasebook
+            </p>
+            <p className="text-[11px] text-stone-600">
+              Always ready offline for instant transliteration, preset phrases, prices, tuk-tuk &amp; directions.
+            </p>
+          </div>
+
+          {!translateOverview?.supported ? (
+            <p className="text-xs leading-relaxed text-stone-600">
+              Layer 2 pluggable local models (<span className="font-mono">NLLB-200-distilled-600M</span> or fine-tuned <span className="font-mono">GGUF</span>) load from <span className="font-mono">filesDir/models/manifest.json</span> inside the Android APK.
+            </p>
+          ) : (
+            <div className="space-y-2.5">
+              <div className="rounded-xl border border-stone-200 bg-stone-50 p-3 text-xs space-y-1">
+                <p className="font-semibold text-stone-900">
+                  Layer 2: {translateOverview.activeModel?.name ?? DEFAULT_NLLB_TRANSLATE_MODEL.name}
+                </p>
+                <p className="font-mono text-[11px] text-stone-600">
+                  {translateOverview.activeModel?.filename ?? DEFAULT_NLLB_TRANSLATE_MODEL.filename}
+                </p>
+                <p className="text-[11px] text-stone-500">
+                  {translateOverview.activeModelInstalled
+                    ? "Installed in filesDir/models"
+                    : "Not installed — import or download a quantized NLLB or GGUF model"}
+                </p>
+              </div>
+
+              <div className="flex gap-2">
+                <button
+                  type="button"
+                  disabled={Boolean(modelBusy)}
+                  onClick={() => void handleImportTranslateModel()}
+                  className="inline-flex min-h-10 flex-1 items-center justify-center gap-1.5 rounded-xl border border-stone-300 bg-white px-3 text-xs font-semibold text-stone-800 hover:bg-stone-50 disabled:opacity-50"
+                >
+                  <FolderOpen className="h-4 w-4" />
+                  <span>Import NLLB / GGUF</span>
+                </button>
+              </div>
+
+              <div className="flex gap-2">
+                <input
+                  type="url"
+                  value={translateModelUrl}
+                  onChange={(e) => setTranslateModelUrl(e.target.value)}
+                  placeholder="https://.../nllb-200-distilled-600m-int8.ct2"
+                  className="min-h-10 flex-1 rounded-xl border border-stone-300 px-3 text-xs focus:border-teal-600 focus:outline-none"
+                />
+                <button
+                  type="button"
+                  disabled={!translateModelUrl.trim() || Boolean(modelBusy)}
+                  onClick={() => void handleDownloadTranslateModel()}
+                  className="min-h-10 rounded-xl bg-stone-900 px-3 text-xs font-semibold text-white disabled:opacity-50"
+                >
+                  Download
+                </button>
+              </div>
+            </div>
+          )}
         </section>
 
         {/* Display Preferences */}

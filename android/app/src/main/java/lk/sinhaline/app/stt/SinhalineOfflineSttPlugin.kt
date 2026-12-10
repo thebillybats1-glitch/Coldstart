@@ -1,0 +1,502 @@
+package lk.sinhaline.app.stt
+
+import android.app.Activity
+import android.content.Intent
+import android.net.Uri
+import android.provider.OpenableColumns
+import android.util.Base64
+import androidx.activity.result.ActivityResult
+import com.getcapacitor.JSArray
+import com.getcapacitor.JSObject
+import com.getcapacitor.Plugin
+import com.getcapacitor.PluginCall
+import com.getcapacitor.PluginMethod
+import com.getcapacitor.annotation.ActivityCallback
+import com.getcapacitor.annotation.CapacitorPlugin
+import java.io.File
+import java.io.FileOutputStream
+import java.net.HttpURLConnection
+import java.net.URL
+import java.security.MessageDigest
+import java.util.Locale
+import java.util.concurrent.Executors
+
+/**
+ * Capacitor Android plugin for true offline Sinhala STT via `whisper.cpp` (NDK).
+ *
+ * Models and `manifest.json` are stored under internal app storage (`context.filesDir/models/`)
+ * so quantized SinhaSpeech GGML/GGUF weights are downloaded or sideloaded once and can be
+ * swapped later without rebuilding the APK.
+ */
+@CapacitorPlugin(name = "SinhalineOfflineStt")
+class SinhalineOfflineSttPlugin : Plugin() {
+
+    private val inferenceExecutor = Executors.newSingleThreadExecutor()
+    private val ioExecutor = Executors.newSingleThreadExecutor()
+
+    @Volatile
+    private var nativeContextPtr: Long = 0L
+
+    @Volatile
+    private var loadedModelId: String? = null
+
+    @Volatile
+    private var loadedFilename: String? = null
+
+    private fun getModelsDir(): File {
+        val dir = File(context.filesDir, MODELS_SUBDIR)
+        if (!dir.exists()) {
+            dir.mkdirs()
+        }
+        return dir
+    }
+
+    private fun getManifestFile(): File = File(getModelsDir(), MANIFEST_FILENAME)
+
+    private fun isSafeFilename(raw: String?): Boolean {
+        val name = raw?.trim() ?: return false
+        if (name.isEmpty() || name == "." || name == "..") return false
+        if (name.contains("..") || name.contains("/") || name.contains("\\")) return false
+        return SAFE_FILENAME_REGEX.matches(name)
+    }
+
+    private fun sanitizePickedFilename(raw: String?): String {
+        val fallback = "sinhaspeech-model-${System.currentTimeMillis()}.bin"
+        val cleaned = raw?.trim()?.replace(Regex("[^a-zA-Z0-9._-]+"), "_") ?: return fallback
+        return if (isSafeFilename(cleaned)) cleaned else fallback
+    }
+
+    private fun resolveOptimalThreads(requested: Int?): Int {
+        if (requested != null && requested in 1..8) return requested
+        val cores = Runtime.getRuntime().availableProcessors()
+        return (cores / 2).coerceIn(2, 4)
+    }
+
+    @PluginMethod
+    fun getStatus(call: PluginCall) {
+        ioExecutor.execute {
+            try {
+                val modelsDir = getModelsDir()
+                val manifestFile = getManifestFile()
+                val manifestJson = if (manifestFile.exists()) {
+                    manifestFile.readText(Charsets.UTF_8)
+                } else {
+                    ""
+                }
+
+                val installedFiles = JSArray()
+                modelsDir.listFiles()
+                    ?.filter { it.isFile && it.name != MANIFEST_FILENAME && !it.name.endsWith(".part") && !it.name.endsWith(".tmp") }
+                    ?.sortedBy { it.name }
+                    ?.forEach { file ->
+                        val item = JSObject()
+                        item.put("filename", file.name)
+                        item.put("sizeBytes", file.length())
+                        item.put("lastModifiedMs", file.lastModified())
+                        installedFiles.put(item)
+                    }
+
+                val ret = JSObject()
+                ret.put("supported", true)
+                ret.put("nativeBackendReady", WhisperNativeBridge.isReady())
+                ret.put("modelsDir", modelsDir.absolutePath)
+                ret.put("manifestJson", manifestJson)
+                ret.put("installedFiles", installedFiles)
+                ret.put("loadedModelId", loadedModelId)
+                ret.put("loadedFilename", loadedFilename)
+                WhisperNativeBridge.statusNote()?.let { ret.put("backendNote", it) }
+
+                call.resolve(ret)
+            } catch (e: Exception) {
+                call.reject("Failed to inspect offline model storage: ${e.message}", e)
+            }
+        }
+    }
+
+    @PluginMethod
+    fun saveManifest(call: PluginCall) {
+        val manifestJson = call.getString("manifestJson")
+        if (manifestJson.isNullOrBlank()) {
+            call.reject("manifestJson is required.")
+            return
+        }
+
+        ioExecutor.execute {
+            try {
+                val manifestFile = getManifestFile()
+                val tmpFile = File(getModelsDir(), "$MANIFEST_FILENAME.tmp")
+                tmpFile.writeText(manifestJson, Charsets.UTF_8)
+                if (manifestFile.exists()) {
+                    manifestFile.delete()
+                }
+                if (!tmpFile.renameTo(manifestFile)) {
+                    manifestFile.writeText(manifestJson, Charsets.UTF_8)
+                    tmpFile.delete()
+                }
+                val ret = JSObject()
+                ret.put("ok", true)
+                call.resolve(ret)
+            } catch (e: Exception) {
+                call.reject("Failed to save manifest.json: ${e.message}", e)
+            }
+        }
+    }
+
+    @PluginMethod
+    fun downloadModel(call: PluginCall) {
+        val urlStr = call.getString("url")?.trim()
+        val filename = call.getString("filename")?.trim()
+        val expectedSha256 = call.getString("expectedSha256")?.trim()?.lowercase(Locale.US)
+
+        if (urlStr.isNullOrEmpty() || (!urlStr.startsWith("https://") && !urlStr.startsWith("http://"))) {
+            call.reject("A valid HTTP/HTTPS model URL is required.")
+            return
+        }
+        if (!isSafeFilename(filename)) {
+            call.reject("Invalid model filename: $filename")
+            return
+        }
+
+        ioExecutor.execute {
+            val targetFile = File(getModelsDir(), filename!!)
+            val partFile = File(getModelsDir(), "$filename.part")
+            var conn: HttpURLConnection? = null
+
+            try {
+                val url = URL(urlStr)
+                conn = (url.openConnection() as HttpURLConnection).apply {
+                    requestMethod = "GET"
+                    instanceFollowRedirects = true
+                    connectTimeout = 20_000
+                    readTimeout = 60_000
+                }
+
+                val code = conn.responseCode
+                if (code !in 200..299) {
+                    call.reject("Model download failed with HTTP $code.")
+                    return@execute
+                }
+
+                val totalBytes = conn.contentLengthLong
+                val digest = MessageDigest.getInstance("SHA-256")
+                var bytesDownloaded = 0L
+                var lastProgressAt = 0L
+
+                conn.inputStream.use { input ->
+                    FileOutputStream(partFile).use { output ->
+                        val buffer = ByteArray(64 * 1024)
+                        while (true) {
+                            val read = input.read(buffer)
+                            if (read < 0) break
+                            if (read == 0) continue
+                            output.write(buffer, 0, read)
+                            digest.update(buffer, 0, read)
+                            bytesDownloaded += read
+
+                            val now = System.currentTimeMillis()
+                            if (now - lastProgressAt >= 150L) {
+                                lastProgressAt = now
+                                emitDownloadProgress(filename, bytesDownloaded, totalBytes)
+                            }
+                        }
+                        output.flush()
+                    }
+                }
+
+                emitDownloadProgress(filename, bytesDownloaded, totalBytes)
+                val actualSha = digest.digest().joinToString("") { "%02x".format(it) }
+
+                if (!expectedSha256.isNullOrEmpty() && actualSha != expectedSha256) {
+                    partFile.delete()
+                    call.reject("SHA-256 checksum mismatch for $filename.")
+                    return@execute
+                }
+
+                if (targetFile.exists()) {
+                    targetFile.delete()
+                }
+                if (!partFile.renameTo(targetFile)) {
+                    partFile.copyTo(targetFile, overwrite = true)
+                    partFile.delete()
+                }
+
+                val ret = JSObject()
+                ret.put("filename", filename)
+                ret.put("sizeBytes", targetFile.length())
+                ret.put("sha256", actualSha)
+                ret.put("path", targetFile.absolutePath)
+                call.resolve(ret)
+            } catch (e: Exception) {
+                partFile.delete()
+                call.reject("Model download error: ${e.message}", e)
+            } finally {
+                conn?.disconnect()
+            }
+        }
+    }
+
+    @PluginMethod
+    fun importModel(call: PluginCall) {
+        val intent = Intent(Intent.ACTION_OPEN_DOCUMENT).apply {
+            addCategory(Intent.CATEGORY_OPENABLE)
+            type = "*/*"
+        }
+        startActivityForResult(call, intent, "handleImportModelResult")
+    }
+
+    @ActivityCallback
+    private fun handleImportModelResult(call: PluginCall?, result: ActivityResult) {
+        if (call == null) return
+        if (result.resultCode != Activity.RESULT_OK || result.data?.data == null) {
+            val cancelled = JSObject()
+            cancelled.put("cancelled", true)
+            call.resolve(cancelled)
+            return
+        }
+
+        val uri: Uri = result.data!!.data!!
+        val requestedName = call.getString("filename")?.trim()
+        val pickedName = queryDisplayName(uri)
+        val finalFilename = when {
+            isSafeFilename(requestedName) -> requestedName!!
+            else -> sanitizePickedFilename(pickedName)
+        }
+
+        ioExecutor.execute {
+            val targetFile = File(getModelsDir(), finalFilename)
+            val partFile = File(getModelsDir(), "$finalFilename.part")
+            try {
+                val digest = MessageDigest.getInstance("SHA-256")
+                val input = context.contentResolver.openInputStream(uri)
+                    ?: throw IllegalStateException("Could not open selected model file.")
+
+                input.use { src ->
+                    FileOutputStream(partFile).use { dst ->
+                        val buffer = ByteArray(64 * 1024)
+                        while (true) {
+                            val read = src.read(buffer)
+                            if (read < 0) break
+                            if (read == 0) continue
+                            dst.write(buffer, 0, read)
+                            digest.update(buffer, 0, read)
+                        }
+                        dst.flush()
+                    }
+                }
+
+                val sha256 = digest.digest().joinToString("") { "%02x".format(it) }
+                if (targetFile.exists()) {
+                    targetFile.delete()
+                }
+                if (!partFile.renameTo(targetFile)) {
+                    partFile.copyTo(targetFile, overwrite = true)
+                    partFile.delete()
+                }
+
+                val ret = JSObject()
+                ret.put("cancelled", false)
+                ret.put("filename", finalFilename)
+                ret.put("sizeBytes", targetFile.length())
+                ret.put("sha256", sha256)
+                ret.put("path", targetFile.absolutePath)
+                call.resolve(ret)
+            } catch (e: Exception) {
+                partFile.delete()
+                call.reject("Failed to import model file: ${e.message}", e)
+            }
+        }
+    }
+
+    @PluginMethod
+    fun deleteModel(call: PluginCall) {
+        val filename = call.getString("filename")?.trim()
+        if (!isSafeFilename(filename)) {
+            call.reject("Invalid filename: $filename")
+            return
+        }
+
+        inferenceExecutor.execute {
+            try {
+                if (loadedFilename == filename) {
+                    releaseContextLocked()
+                }
+                val target = File(getModelsDir(), filename!!)
+                val deleted = !target.exists() || target.delete()
+                val ret = JSObject()
+                ret.put("deleted", deleted)
+                call.resolve(ret)
+            } catch (e: Exception) {
+                call.reject("Failed to delete model: ${e.message}", e)
+            }
+        }
+    }
+
+    @PluginMethod
+    fun loadModel(call: PluginCall) {
+        val filename = call.getString("filename")?.trim()
+        val modelId = call.getString("modelId")?.trim()
+        if (!isSafeFilename(filename)) {
+            call.reject("A valid model filename is required.")
+            return
+        }
+
+        inferenceExecutor.execute {
+            if (!WhisperNativeBridge.isReady()) {
+                call.reject(
+                    WhisperNativeBridge.statusNote()
+                        ?: "Native whisper.cpp backend is not available."
+                )
+                return@execute
+            }
+
+            val modelFile = File(getModelsDir(), filename!!)
+            if (!modelFile.exists() || modelFile.length() <= 0L) {
+                call.reject("Model file not found in app storage: ${modelFile.name}")
+                return@execute
+            }
+
+            try {
+                val startedAt = System.currentTimeMillis()
+                if (nativeContextPtr != 0L && loadedFilename == filename) {
+                    val ret = JSObject()
+                    ret.put("loaded", true)
+                    ret.put("modelId", modelId ?: loadedModelId)
+                    ret.put("filename", filename)
+                    ret.put("loadTimeMs", 0)
+                    call.resolve(ret)
+                    return@execute
+                }
+
+                releaseContextLocked()
+                val ptr = WhisperNativeBridge.initContext(modelFile.absolutePath)
+                if (ptr == 0L) {
+                    call.reject("whisper.cpp failed to initialize model: $filename")
+                    return@execute
+                }
+
+                nativeContextPtr = ptr
+                loadedFilename = filename
+                loadedModelId = modelId ?: filename
+
+                val ret = JSObject()
+                ret.put("loaded", true)
+                ret.put("modelId", loadedModelId)
+                ret.put("filename", filename)
+                ret.put("loadTimeMs", System.currentTimeMillis() - startedAt)
+                call.resolve(ret)
+            } catch (e: Exception) {
+                call.reject("Failed to load Whisper model: ${e.message}", e)
+            }
+        }
+    }
+
+    @PluginMethod
+    fun unloadModel(call: PluginCall) {
+        inferenceExecutor.execute {
+            val wasLoaded = nativeContextPtr != 0L
+            releaseContextLocked()
+            val ret = JSObject()
+            ret.put("unloaded", wasLoaded)
+            call.resolve(ret)
+        }
+    }
+
+    @PluginMethod
+    fun transcribeWav(call: PluginCall) {
+        val audioBase64 = call.getString("audioBase64")
+        if (audioBase64.isNullOrBlank()) {
+            call.reject("audioBase64 is required.")
+            return
+        }
+        val language = call.getString("language")?.trim()?.ifEmpty { "si" } ?: "si"
+        val threads = resolveOptimalThreads(call.getInt("threads"))
+
+        inferenceExecutor.execute {
+            if (!WhisperNativeBridge.isReady()) {
+                call.reject(
+                    WhisperNativeBridge.statusNote()
+                        ?: "Native whisper.cpp backend is not available."
+                )
+                return@execute
+            }
+            val ctx = nativeContextPtr
+            if (ctx == 0L) {
+                call.reject("No Whisper model is loaded. Call loadModel() first.")
+                return@execute
+            }
+
+            try {
+                val startedAt = System.currentTimeMillis()
+                val wavBytes = Base64.decode(audioBase64, Base64.DEFAULT)
+                val decoded = WhisperNativeBridge.decodeWavToMonoFloat(wavBytes)
+                val text = WhisperNativeBridge.transcribePcm(
+                    contextPtr = ctx,
+                    pcmSamples = decoded.pcm16k,
+                    language = language,
+                    threads = threads
+                ).trim()
+
+                val ret = JSObject()
+                ret.put("text", text)
+                ret.put("latencyMs", System.currentTimeMillis() - startedAt)
+                ret.put("durationSec", decoded.durationSec)
+                loadedModelId?.let { ret.put("modelId", it) }
+                call.resolve(ret)
+            } catch (e: Exception) {
+                call.reject("On-device Whisper transcription failed: ${e.message}", e)
+            }
+        }
+    }
+
+    private fun releaseContextLocked() {
+        val ptr = nativeContextPtr
+        if (ptr != 0L) {
+            nativeContextPtr = 0L
+            loadedFilename = null
+            loadedModelId = null
+            try {
+                WhisperNativeBridge.freeContext(ptr)
+            } catch (_: Exception) {
+                // ignore teardown errors
+            }
+        }
+    }
+
+    private fun emitDownloadProgress(filename: String, downloaded: Long, total: Long) {
+        val percent = if (total > 0L) {
+            ((downloaded * 100L) / total).toInt().coerceIn(0, 100)
+        } else {
+            0
+        }
+        val ev = JSObject()
+        ev.put("filename", filename)
+        ev.put("bytesDownloaded", downloaded)
+        ev.put("totalBytes", total)
+        ev.put("percent", percent)
+        notifyListeners("downloadProgress", ev)
+    }
+
+    private fun queryDisplayName(uri: Uri): String? {
+        return try {
+            context.contentResolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)
+                ?.use { cursor ->
+                    if (cursor.moveToFirst()) cursor.getString(0) else null
+                }
+        } catch (_: Exception) {
+            null
+        }
+    }
+
+    override fun handleOnDestroy() {
+        inferenceExecutor.execute { releaseContextLocked() }
+        inferenceExecutor.shutdown()
+        ioExecutor.shutdown()
+        super.handleOnDestroy()
+    }
+
+    companion object {
+        private const val MODELS_SUBDIR = "models"
+        private const val MANIFEST_FILENAME = "manifest.json"
+        private val SAFE_FILENAME_REGEX = Regex("^[a-zA-Z0-9][a-zA-Z0-9._-]{0,127}$")
+    }
+}

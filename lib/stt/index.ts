@@ -4,4 +4,7 @@ export * from "./groq.js";
 export * from "./gemini.js";
 export * from "./sinhaspeech.js";
 export * from "./azure.js";
+export * from "./offline-manifest.js";
+export * from "./offline-plugin.js";
+export * from "./native-whisper.js";
 export * from "./registry.js";

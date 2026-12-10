@@ -14,7 +14,8 @@ A mobile-first web app (PWA) for **Android (Chromium-based browsers)** that help
 - **Phase 2 (Complete & Deployed):** Mobile-first React + Tailwind frontend (`src/`) + backend serverless API (`api/`, `lib/api/`, `lib/llm/`, `lib/stt/`) with swappable STT (`gemini-flash-audio` default, optional `sinhaspeech-http`, Groq, Azure) and swappable LLM (`gemini` default, optional `anthropic`), deployed and verified live on Vercel.
 - **Phase 3 (Complete):** Hosted `SinhaSpeech/whisper-small-sinhala-run12-best` on Modal T4 GPU ([services/sinhaspeech-modal](services/sinhaspeech-modal/README.md)) wired into `SINHASPEECH_API_URL`, with automatic fallback to `gemini-flash-audio`, `/api/warmup` cold-start pre-warming, and `1.2%` CER / `1.88s` warm `p50` benchmark results in [Phase 3 Hosted STT](docs/PHASE3_HOSTED_STT.md).
 - **Phase 4 (Complete & Deployed):** Installable Android PWA (`vite-plugin-pwa`, maskable icons, Workbox offline shell with `/api/*` `NetworkOnly`), Sinhaline branding/splash, safe-area insets, 80px haptic hold-to-record, `Gemini fallback` turn badges, 5 conversation scenario presets with starter chips, and optional `si-LK` `speechSynthesis` read-aloud ([Phase 4 PWA & Mobile Polish](docs/PHASE4_PWA.md)).
-- **Phase 5 (Complete):** Hands-free **Live Listen** toggle in `src/` with adaptive browser VAD (16 kHz mono WAV encoder, 400 ms pre-speech buffer, 350 ms overlap splits, `Quiet / Normal / Noisy` sensitivity presets) routed to `gemini-flash-audio` (`si-en-live` prompt separating overlapping English & Sinhala speech) while keeping `sinhaspeech-http` as the Hold-to-Record default to save Modal credits ([Phase 5 Live Listen](docs/PHASE5_LIVE_LISTEN.md)).
+- **Phase 5 (Complete):** Hands-free **Live Listen** toggle in `src/` with Silero ONNX VAD (`@ricky0123/vad-web`, locally bundled `/vad/*` assets, automatic fallback to adaptive `VadSegmenter`, echo cancellation & TTS suppression) routed to `gemini-flash-audio` (`si-en-live`) while keeping `sinhaspeech-http` as the Hold-to-Record default to save Modal credits ([Phase 5 Live Listen](docs/PHASE5_LIVE_LISTEN.md)).
+- **Phase 6 (Complete):** **Capacitor Android Offline Pivot** — Capacitor 9 Android shell (`android/`), CORS-enabled Vercel API routing (`https://sinhaline.vercel.app` default in Capacitor), hybrid online/offline router, swappable `whisper.cpp` NDK STT plugin + `filesDir/models/manifest.json` manager ([Android Offline STT](docs/ANDROID_OFFLINE_STT.md)), and two-layer offline translation (rule-based Sinhala → Singlish + Sri Lanka phrasebook + pluggable NLLB-200 / GGUF model slot in [Android Offline Translation](docs/ANDROID_OFFLINE_TRANSLATION.md)).
 
 ## Documentation
 
@@ -24,6 +25,8 @@ A mobile-first web app (PWA) for **Android (Chromium-based browsers)** that help
 - [Phase 3 Hosted SinhaSpeech STT](docs/PHASE3_HOSTED_STT.md)
 - [Phase 4 PWA & Mobile Polish](docs/PHASE4_PWA.md)
 - [Phase 5 Hands-Free Live Listen](docs/PHASE5_LIVE_LISTEN.md)
+- [Android Offline STT (`whisper.cpp` + Model Manifest)](docs/ANDROID_OFFLINE_STT.md)
+- [Android Offline Translation (Phrasebook + NLLB/GGUF)](docs/ANDROID_OFFLINE_TRANSLATION.md)
 - [Modal SinhaSpeech Service](services/sinhaspeech-modal/README.md)
 - [Colab Whisper Benchmark Notebook](bench/colab_sinhaspeech_bench.ipynb)
 - [Environment Template](.env.example)

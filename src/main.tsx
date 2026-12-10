@@ -3,8 +3,11 @@ import { createRoot } from "react-dom/client";
 import { registerSW } from "virtual:pwa-register";
 import App from "./App";
 import "./index.css";
+import { isCapacitorNative } from "./lib/platform";
 
-registerSW({ immediate: true });
+if (!isCapacitorNative()) {
+  registerSW({ immediate: true });
+}
 
 createRoot(document.getElementById("root")!).render(
   <StrictMode>

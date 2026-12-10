@@ -51,6 +51,55 @@ function sendTranscribeError(res: ServerResponse, err: unknown): void {
   });
 }
 
+const DEFAULT_ALLOWED_CORS_ORIGINS = new Set([
+  "https://localhost",
+  "http://localhost",
+  "capacitor://localhost",
+  "https://sinhaline.vercel.app"
+]);
+
+const LOCALHOST_ORIGIN_RE = /^https?:\/\/(localhost|127\.0\.0\.1)(:\d+)?$/i;
+
+export function isAllowedCorsOrigin(
+  origin: string | undefined,
+  env: Record<string, string | undefined> = {}
+): boolean {
+  if (!origin) return false;
+  const trimmed = origin.trim();
+  if (!trimmed) return false;
+  if (DEFAULT_ALLOWED_CORS_ORIGINS.has(trimmed)) return true;
+  if (LOCALHOST_ORIGIN_RE.test(trimmed)) return true;
+  const extra = env.CORS_ALLOWED_ORIGINS?.split(",")
+    .map((v) => v.trim())
+    .filter(Boolean);
+  return Boolean(extra?.includes(trimmed));
+}
+
+function applyCorsAndHandlePreflight(
+  req: IncomingMessage,
+  res: ServerResponse,
+  env: Record<string, string | undefined>
+): boolean {
+  const origin = getHeaderString(req, "origin");
+  if (origin && isAllowedCorsOrigin(origin, env)) {
+    res.setHeader("Access-Control-Allow-Origin", origin.trim());
+    res.setHeader("Vary", "Origin");
+    res.setHeader("Access-Control-Allow-Methods", "GET, POST, OPTIONS");
+    res.setHeader(
+      "Access-Control-Allow-Headers",
+      "Content-Type, X-App-Code, X-STT-Engine, X-Language-Hint"
+    );
+    res.setHeader("Access-Control-Max-Age", "86400");
+  }
+
+  if (req.method === "OPTIONS") {
+    res.statusCode = 204;
+    res.end();
+    return true;
+  }
+  return false;
+}
+
 function sendJson(res: ServerResponse, status: number, body: unknown): void {
   const payload = JSON.stringify(body);
   res.statusCode = status;
@@ -171,12 +220,15 @@ export async function handleHealth(
   res: ServerResponse,
   deps: ApiDeps = {}
 ): Promise<void> {
+  const env = deps.env ?? process.env;
+  if (applyCorsAndHandlePreflight(req, res, env)) {
+    return;
+  }
   if (req.method && req.method !== "GET") {
     sendJson(res, 405, { error: "Method not allowed" });
     return;
   }
 
-  const env = deps.env ?? process.env;
   const { configured } = resolveEngines(env, undefined, deps.fetchFn);
   const llm = resolveLlmClient(env, deps.fetchFn);
 
@@ -204,12 +256,15 @@ export async function handleTranscribe(
   res: ServerResponse,
   deps: ApiDeps = {}
 ): Promise<void> {
+  const env = deps.env ?? process.env;
+  if (applyCorsAndHandlePreflight(req, res, env)) {
+    return;
+  }
   if (req.method !== "POST") {
     sendJson(res, 405, { error: "Method not allowed" });
     return;
   }
 
-  const env = deps.env ?? process.env;
   const limiter = deps.rateLimiter ?? defaultRateLimiter;
   if (!enforceAccessAndRateLimit(req, res, env, limiter)) {
     return;
@@ -327,12 +382,15 @@ export async function handleWarmup(
   res: ServerResponse,
   deps: ApiDeps = {}
 ): Promise<void> {
+  const env = deps.env ?? process.env;
+  if (applyCorsAndHandlePreflight(req, res, env)) {
+    return;
+  }
   if (req.method !== "GET" && req.method !== "POST") {
     sendJson(res, 405, { error: "Method not allowed" });
     return;
   }
 
-  const env = deps.env ?? process.env;
   const limiter = deps.rateLimiter ?? defaultWarmupRateLimiter;
   if (!enforceAccessAndRateLimit(req, res, env, limiter)) {
     return;
@@ -389,12 +447,15 @@ export async function handleTranslateAndSuggest(
   res: ServerResponse,
   deps: ApiDeps = {}
 ): Promise<void> {
+  const env = deps.env ?? process.env;
+  if (applyCorsAndHandlePreflight(req, res, env)) {
+    return;
+  }
   if (req.method !== "POST") {
     sendJson(res, 405, { error: "Method not allowed" });
     return;
   }
 
-  const env = deps.env ?? process.env;
   const limiter = deps.rateLimiter ?? defaultRateLimiter;
   if (!enforceAccessAndRateLimit(req, res, env, limiter)) {
     return;
@@ -435,12 +496,15 @@ export async function handleToSinhala(
   res: ServerResponse,
   deps: ApiDeps = {}
 ): Promise<void> {
+  const env = deps.env ?? process.env;
+  if (applyCorsAndHandlePreflight(req, res, env)) {
+    return;
+  }
   if (req.method !== "POST") {
     sendJson(res, 405, { error: "Method not allowed" });
     return;
   }
 
-  const env = deps.env ?? process.env;
   const limiter = deps.rateLimiter ?? defaultRateLimiter;
   if (!enforceAccessAndRateLimit(req, res, env, limiter)) {
     return;

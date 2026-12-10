@@ -199,5 +199,9 @@ function instantiateAdapter(
         fetchFn
       });
     }
+    case "whisper-native":
+      throw new Error(
+        "whisper-native runs on-device via Capacitor Android and cannot be instantiated on the Node server."
+      );
   }
 }

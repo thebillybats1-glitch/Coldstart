@@ -4,8 +4,14 @@
   "private": true,
   "type": "module",
   "scripts": {
+    "sync:vad": "node scripts/sync-vad-assets.mjs",
+    "predev": "node scripts/sync-vad-assets.mjs",
+    "prebuild": "node scripts/sync-vad-assets.mjs",
     "dev": "vite",
     "build": "vite build",
+    "build:cap": "node scripts/build-capacitor.mjs",
+    "cap:sync": "node scripts/build-capacitor.mjs && npx cap sync android",
+    "cap:android": "npx cap open android",
     "preview": "vite preview",
     "bench": "tsx bench/run.ts",
     "bench:fetch-samples": "tsx bench/fetch-samples.ts",
@@ -14,13 +20,19 @@
     "typecheck": "tsc --noEmit"
   },
   "dependencies": {
+    "@capacitor/android": "^9.1.1",
+    "@capacitor/core": "^9.1.1",
+    "@capacitor/network": "^9.0.2",
+    "@ricky0123/vad-web": "^0.0.31",
     "dotenv": "^16.4.7",
     "lucide-react": "^0.511.0",
+    "onnxruntime-web": "^1.31.1",
     "react": "^19.1.0",
     "react-dom": "^19.1.0",
     "zod": "^3.24.2"
   },
   "devDependencies": {
+    "@capacitor/cli": "^9.1.1",
     "@tailwindcss/vite": "^4.1.7",
     "@types/node": "^22.13.10",
     "@types/react": "^19.1.6",

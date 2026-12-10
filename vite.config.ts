@@ -47,12 +47,16 @@ function localApiPlugin(): Plugin {
   };
 }
 
+const isCapacitorBuild =
+  process.env.VITE_CAPACITOR === "1" || process.env.VITE_CAPACITOR === "true";
+
 export default defineConfig({
   plugins: [
     react(),
     tailwindcss(),
     localApiPlugin(),
     VitePWA({
+      disable: isCapacitorBuild,
       registerType: "autoUpdate",
       includeAssets: ["favicon.svg", "apple-touch-icon.png"],
       manifest: {
@@ -90,7 +94,8 @@ export default defineConfig({
         ]
       },
       workbox: {
-        globPatterns: ["**/*.{js,css,html,ico,png,svg,webmanifest}"],
+        globPatterns: ["**/*.{js,css,html,ico,png,svg,webmanifest,onnx,wasm,mjs}"],
+        maximumFileSizeToCacheInBytes: 25 * 1024 * 1024,
         navigateFallback: "/index.html",
         navigateFallbackDenylist: [/^\/api\//],
         cleanupOutdatedCaches: true,

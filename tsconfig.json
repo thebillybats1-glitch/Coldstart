@@ -21,6 +21,7 @@
     "api/**/*.ts",
     "bench/**/*.ts",
     "tests/**/*.ts",
-    "vite.config.ts"
+    "vite.config.ts",
+    "capacitor.config.ts"
   ]
 }

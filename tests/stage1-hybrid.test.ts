@@ -1,0 +1,397 @@
+import fs from "node:fs";
+import path from "node:path";
+import { afterEach, describe, expect, it, vi } from "vitest";
+import {
+  OfflineUnavailableError,
+  resolveEffectiveRoute,
+  toSinhalaHybrid,
+  transcribeHybrid,
+  translateAndSuggestHybrid,
+  type OfflineSttProvider,
+  type OfflineTranslateProvider
+} from "../src/lib/hybrid-client.js";
+import {
+  DEFAULT_VAD_ASSET_BASE_PATH,
+  SILERO_SENSITIVITY_PRESETS,
+  startLiveVadSession,
+  type LiveAudioSegment,
+  type MicVadCreateOptions
+} from "../src/lib/live-audio.js";
+import {
+  buildApiUrl,
+  DEFAULT_CAPACITOR_API_BASE_URL,
+  isCapacitorNative,
+  resolveApiBaseUrl
+} from "../src/lib/platform.js";
+
+describe("Capacitor platform & API URL resolution", () => {
+  it("defaults to relative /api on web and sinhaline.vercel.app on Capacitor", () => {
+    expect(resolveApiBaseUrl({ isNative: false, envBaseUrl: "" })).toBe("");
+    expect(buildApiUrl("/api/health", "")).toBe("/api/health");
+
+    expect(resolveApiBaseUrl({ isNative: true, envBaseUrl: "" })).toBe(
+      DEFAULT_CAPACITOR_API_BASE_URL
+    );
+    expect(buildApiUrl("/api/transcribe", DEFAULT_CAPACITOR_API_BASE_URL)).toBe(
+      "https://sinhaline.vercel.app/api/transcribe"
+    );
+  });
+
+  it("applies override precedence: Settings > VITE_API_BASE_URL > Capacitor default", () => {
+    expect(
+      resolveApiBaseUrl({
+        isNative: true,
+        envBaseUrl: "https://staging.example.com/"
+      })
+    ).toBe("https://staging.example.com");
+
+    expect(
+      resolveApiBaseUrl({
+        isNative: true,
+        envBaseUrl: "https://staging.example.com/",
+        override: "https://custom.example.com///"
+      })
+    ).toBe("https://custom.example.com");
+  });
+
+  it("detects Capacitor native platform safely", () => {
+    expect(isCapacitorNative(undefined, {})).toBe(false);
+    expect(isCapacitorNative(undefined, { VITE_CAPACITOR: "1" })).toBe(true);
+    expect(
+      isCapacitorNative({ Capacitor: { isNativePlatform: () => true } }, {})
+    ).toBe(true);
+    expect(
+      isCapacitorNative({ location: { protocol: "capacitor:" } }, {})
+    ).toBe(true);
+  });
+});
+
+describe("Hybrid online/offline STT & translation routing", () => {
+  const wavBlob = new Blob([new Uint8Array([82, 73, 70, 70, 0, 0, 0, 0])], {
+    type: "audio/wav"
+  });
+
+  it("resolves effective route based on connectivity mode", () => {
+    expect(resolveEffectiveRoute({ isOnline: true, connectivityMode: "auto" })).toBe("online");
+    expect(resolveEffectiveRoute({ isOnline: false, connectivityMode: "auto" })).toBe("offline");
+    expect(resolveEffectiveRoute({ isOnline: true, connectivityMode: "offline" })).toBe("offline");
+    expect(resolveEffectiveRoute({ isOnline: false, connectivityMode: "online" })).toBe("online");
+  });
+
+  it("routes online Hold-to-Record to default/Modal and Live Listen to gemini-flash-audio", async () => {
+    const onlineMock = vi.fn(async (p) => ({
+      text: "හරි",
+      engine: p.engine ?? "sinhaspeech-http",
+      latencyMs: 120
+    }));
+
+    const ptt = await transcribeHybrid({
+      blob: wavBlob,
+      mimeType: "audio/wav",
+      mode: "ptt",
+      isOnline: true,
+      connectivityMode: "auto",
+      onlineTranscribeFn: onlineMock,
+      offlineSttProvider: null
+    });
+    expect(ptt.engine).toBe("sinhaspeech-http");
+    expect(onlineMock).toHaveBeenLastCalledWith(
+      expect.objectContaining({
+        engine: undefined,
+        languageHint: "si-en"
+      })
+    );
+
+    const live = await transcribeHybrid({
+      blob: wavBlob,
+      mimeType: "audio/wav",
+      mode: "live",
+      isOnline: true,
+      connectivityMode: "auto",
+      preferredPttEngine: "sinhaspeech-http",
+      onlineTranscribeFn: onlineMock,
+      offlineSttProvider: null
+    });
+    expect(live.engine).toBe("gemini-flash-audio");
+    expect(onlineMock).toHaveBeenLastCalledWith(
+      expect.objectContaining({
+        engine: "gemini-flash-audio",
+        languageHint: "si-en-live"
+      })
+    );
+  });
+
+  it("routes offline PTT & Live Listen directly to on-device Whisper and falls back on network failure", async () => {
+    const offlineStt: OfflineSttProvider = {
+      id: "whisper-native",
+      isReady: () => true,
+      transcribe: vi.fn(async () => ({
+        text: "කොහෙද යන්නේ",
+        engine: "whisper-native",
+        latencyMs: 310
+      }))
+    };
+
+    const onlineNeverCalled = vi.fn();
+    const offlineLive = await transcribeHybrid({
+      blob: wavBlob,
+      mimeType: "audio/wav",
+      mode: "live",
+      isOnline: false,
+      connectivityMode: "auto",
+      onlineTranscribeFn: onlineNeverCalled,
+      offlineSttProvider: offlineStt
+    });
+    expect(onlineNeverCalled).not.toHaveBeenCalled();
+    expect(offlineLive.engine).toBe("whisper-native");
+    expect(offlineLive.text).toBe("කොහෙද යන්නේ");
+
+    const networkFailOnline = vi.fn(async () => {
+      throw new TypeError("Failed to fetch");
+    });
+    const autoFallback = await transcribeHybrid({
+      blob: wavBlob,
+      mimeType: "audio/wav",
+      mode: "ptt",
+      isOnline: true,
+      connectivityMode: "auto",
+      onlineTranscribeFn: networkFailOnline,
+      offlineSttProvider: offlineStt
+    });
+    expect(autoFallback.engine).toBe("whisper-native");
+    expect(autoFallback.fallbackFrom).toBe("sinhaspeech-http");
+    expect(autoFallback.fallbackReason).toBe("OFFLINE_FALLBACK");
+  });
+
+  it("throws OfflineUnavailableError when offline and no local STT model is ready", async () => {
+    await expect(
+      transcribeHybrid({
+        blob: wavBlob,
+        mimeType: "audio/wav",
+        mode: "live",
+        isOnline: false,
+        connectivityMode: "auto",
+        offlineSttProvider: null
+      })
+    ).rejects.toBeInstanceOf(OfflineUnavailableError);
+  });
+
+  it("falls back to offline translator when /api/translate-and-suggest or /api/to-sinhala is unreachable", async () => {
+    const offlineTranslate: OfflineTranslateProvider = {
+      id: "offline-rules",
+      isReady: () => true,
+      translateAndSuggest: vi.fn(async () => ({
+        englishText: "How much is this?",
+        isUncertain: true,
+        translationEngine: "offline-rules",
+        suggestedReplies: [
+          { english: "Okay", sinhala: "හරි", singlish: "hari", tone: "short" as const },
+          { english: "Thank you", sinhala: "ස්තූතියි", singlish: "sthuthiyi", tone: "polite" as const }
+        ]
+      })),
+      toSinhala: vi.fn(async () => ({
+        sinhalaText: "මේක කීයද?",
+        singlishText: "meka keeyada?",
+        register: "polite" as const
+      }))
+    };
+
+    const failingFetch = vi.fn(async () => {
+      throw new TypeError("Failed to fetch");
+    });
+
+    const tr = await translateAndSuggestHybrid({
+      sinhalaText: "මේක කීයද?",
+      history: [],
+      isOnline: true,
+      connectivityMode: "auto",
+      onlineTranslateFn: failingFetch,
+      offlineTranslateProvider: offlineTranslate
+    });
+    expect(tr.translationEngine).toBe("offline-rules");
+    expect(tr.englishText).toBe("How much is this?");
+
+    const si = await toSinhalaHybrid({
+      englishText: "How much is this?",
+      register: "polite",
+      history: [],
+      isOnline: false,
+      connectivityMode: "auto",
+      onlineToSinhalaFn: failingFetch,
+      offlineTranslateProvider: offlineTranslate
+    });
+    expect(si.sinhalaText).toBe("මේක කීයද?");
+  });
+});
+
+describe("Silero ONNX VAD primary + automatic VadSegmenter fallback", () => {
+  const originalWindow = globalThis.window;
+  const originalNavigator = globalThis.navigator;
+
+  afterEach(() => {
+    vi.restoreAllMocks();
+    Object.defineProperty(globalThis, "window", {
+      value: originalWindow,
+      configurable: true,
+      writable: true
+    });
+    Object.defineProperty(globalThis, "navigator", {
+      value: originalNavigator,
+      configurable: true,
+      writable: true
+    });
+  });
+
+  function installMockWebAudio() {
+    const mockTrack = {
+      readyState: "live",
+      onended: null as (() => void) | null,
+      stop: vi.fn()
+    };
+    const mockStream = {
+      getTracks: () => [mockTrack]
+    } as unknown as MediaStream;
+
+    const getUserMedia = vi.fn(async () => mockStream);
+
+    class MockAudioContext {
+      sampleRate = 16_000;
+      state = "running";
+      destination = {};
+      resume = vi.fn(async () => {});
+      close = vi.fn(async () => {});
+      createMediaStreamSource = vi.fn(() => ({
+        connect: vi.fn(),
+        disconnect: vi.fn()
+      }));
+      createBiquadFilter = vi.fn(() => ({
+        type: "highpass",
+        frequency: { value: 0 },
+        Q: { value: 0 },
+        connect: vi.fn(),
+        disconnect: vi.fn()
+      }));
+      createGain = vi.fn(() => ({
+        gain: { value: 0 },
+        connect: vi.fn(),
+        disconnect: vi.fn()
+      }));
+      createScriptProcessor = vi.fn(() => ({
+        onaudioprocess: null,
+        connect: vi.fn(),
+        disconnect: vi.fn()
+      }));
+    }
+
+    Object.defineProperty(globalThis, "window", {
+      value: {
+        AudioContext: MockAudioContext
+      },
+      configurable: true,
+      writable: true
+    });
+    Object.defineProperty(globalThis, "navigator", {
+      value: {
+        mediaDevices: { getUserMedia }
+      },
+      configurable: true,
+      writable: true
+    });
+
+    return { getUserMedia, mockTrack };
+  }
+
+  it("bundles local Silero ONNX + ORT WASM assets in public/vad", () => {
+    const vadDir = path.resolve("public", "vad");
+    for (const file of [
+      "silero_vad_v5.onnx",
+      "vad.worklet.bundle.min.js",
+      "ort-wasm-simd-threaded.wasm",
+      "ort-wasm-simd-threaded.mjs"
+    ]) {
+      const fullPath = path.join(vadDir, file);
+      expect(fs.existsSync(fullPath), `Expected bundled asset ${file}`).toBe(true);
+      expect(fs.statSync(fullPath).size).toBeGreaterThan(0);
+    }
+  });
+
+  it("initializes Silero VAD with local /vad/ assets, echo cancellation, and TTS suppression", async () => {
+    const { getUserMedia } = installMockWebAudio();
+    let capturedOpts: MicVadCreateOptions | null = null;
+    const micStart = vi.fn(async () => {});
+    const micPause = vi.fn(async () => {});
+    const micDestroy = vi.fn(async () => {});
+    const micSetOptions = vi.fn();
+
+    const segments: LiveAudioSegment[] = [];
+    let ttsSpeaking = false;
+
+    const session = await startLiveVadSession({
+      sensitivity: "noisy",
+      shouldSuppressCapture: () => ttsSpeaking,
+      onSegment: (seg) => segments.push(seg),
+      micVadFactory: async (opts) => {
+        capturedOpts = opts;
+        return {
+          start: micStart,
+          pause: micPause,
+          destroy: micDestroy,
+          setOptions: micSetOptions
+        };
+      }
+    });
+
+    expect(session.backend).toBe("silero");
+    expect(getUserMedia).toHaveBeenCalledWith({
+      audio: {
+        channelCount: 1,
+        echoCancellation: true,
+        noiseSuppression: true,
+        autoGainControl: true
+      }
+    });
+    expect(capturedOpts).not.toBeNull();
+    expect(capturedOpts!.model).toBe("v5");
+    expect(capturedOpts!.baseAssetPath).toBe(DEFAULT_VAD_ASSET_BASE_PATH);
+    expect(capturedOpts!.onnxWASMBasePath).toBe(DEFAULT_VAD_ASSET_BASE_PATH);
+    expect(capturedOpts!.positiveSpeechThreshold).toBe(
+      SILERO_SENSITIVITY_PRESETS.noisy.positiveSpeechThreshold
+    );
+
+    // Speech emitted while NOT suppressed produces a 16kHz WAV blob
+    capturedOpts!.onSpeechStart();
+    capturedOpts!.onSpeechEnd(new Float32Array(16_000));
+    expect(segments).toHaveLength(1);
+    expect(segments[0]!.mimeType).toBe("audio/wav");
+    expect(segments[0]!.durationMs).toBe(1000);
+
+    // Speech during TTS playback is discarded to prevent self-transcription
+    ttsSpeaking = true;
+    capturedOpts!.onSpeechStart();
+    capturedOpts!.onSpeechEnd(new Float32Array(16_000));
+    expect(segments).toHaveLength(1);
+
+    session.setSensitivity("quiet");
+    expect(micSetOptions).toHaveBeenCalledWith(SILERO_SENSITIVITY_PRESETS.quiet);
+
+    await session.stop({ flush: false });
+    expect(micDestroy).toHaveBeenCalledTimes(1);
+  });
+
+  it("automatically falls back to energy VadSegmenter when Silero ONNX initialization fails", async () => {
+    installMockWebAudio();
+    const warnSpy = vi.spyOn(console, "warn").mockImplementation(() => {});
+
+    const session = await startLiveVadSession({
+      sensitivity: "balanced",
+      onSegment: () => {},
+      micVadFactory: async () => {
+        throw new Error("WASM init failed");
+      }
+    });
+
+    expect(session.backend).toBe("energy");
+    expect(warnSpy).toHaveBeenCalled();
+    await session.stop({ flush: false });
+  });
+});

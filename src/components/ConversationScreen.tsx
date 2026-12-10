@@ -28,6 +28,7 @@ import type {
 import type { AppErrorState, LiveListenState } from "../App";
 import { startAudioRecording, type ActiveRecording } from "../lib/audio";
 import { triggerHaptic } from "../lib/haptics";
+import type { EffectiveRoute } from "../lib/hybrid-client";
 import { CONVERSATION_PRESETS } from "../lib/presets";
 import { VAD_SENSITIVITY_PRESETS } from "../lib/vad";
 import { SinhalineLogo } from "./SinhalineLogo";
@@ -36,6 +37,9 @@ interface ConversationScreenProps {
   conversation: Conversation;
   settings: AppSettings;
   isOnline: boolean;
+  effectiveRoute: EffectiveRoute;
+  offlineSttAvailable: boolean;
+  offlineTranslateAvailable: boolean;
   consentDismissed: boolean;
   onDismissConsent: () => void;
   suggestedReplies: SuggestedReply[];
@@ -76,6 +80,9 @@ export function ConversationScreen({
   conversation,
   settings,
   isOnline,
+  effectiveRoute,
+  offlineSttAvailable,
+  offlineTranslateAvailable,
   consentDismissed,
   onDismissConsent,
   suggestedReplies,
@@ -136,8 +143,15 @@ export function ConversationScreen({
     };
   }, []);
 
+  const canCaptureSpeech = effectiveRoute === "online" || offlineSttAvailable;
+  const canTranslateTyped = effectiveRoute === "online" || offlineTranslateAvailable;
+  const canStartLive =
+    effectiveRoute === "offline"
+      ? offlineSttAvailable
+      : liveGeminiAvailable || offlineSttAvailable;
+
   const beginHold = async (e: React.PointerEvent<HTMLButtonElement>) => {
-    if (busyLabel || isRecording || !isOnline) return;
+    if (busyLabel || isRecording || !canCaptureSpeech) return;
     onRecordStart?.();
     e.preventDefault();
     setMicError(null);
@@ -262,13 +276,19 @@ export function ConversationScreen({
 
       {/* Main Scrollable Thread */}
       <main className="flex-1 space-y-3 overflow-y-auto px-3 py-3">
-        {!isOnline && (
+        {(effectiveRoute === "offline" || !isOnline) && (
           <div className="flex items-start gap-2.5 rounded-2xl border border-amber-200 bg-amber-50 p-3 text-xs text-amber-950">
             <WifiOff className="mt-0.5 h-4 w-4 shrink-0 text-amber-700" />
             <div>
-              <p className="font-semibold">You are offline</p>
+              <p className="font-semibold">
+                {settings.connectivityMode === "offline"
+                  ? "Offline mode active"
+                  : "You are offline"}
+              </p>
               <p className="mt-0.5 text-amber-900">
-                Saved conversations and starter Sinhala cards still work. Reconnect to translate live speech.
+                {offlineSttAvailable
+                  ? "On-device Whisper STT and offline translation are active for Hold-to-Talk, Live Listen, and typed Sinhala."
+                  : "Offline Sinhala → Singlish, Sri Lanka phrasebook replies, and typed Sinhala work right now. Reconnect or load an offline Whisper model in Settings for offline voice."}
               </p>
             </div>
           </div>
@@ -404,7 +424,31 @@ export function ConversationScreen({
                       : `You (${turn.register ?? "polite"})`}
                   </span>
                   <div className="flex flex-wrap items-center gap-1">
-                    {isThem && turn.fallbackFrom && (
+                    {isThem && turn.sttEngine === "whisper-native" && (
+                      <span
+                        title="Transcribed on-device with Whisper"
+                        className="inline-flex items-center rounded-full bg-emerald-100 px-1.5 py-0.5 text-[10px] font-medium text-emerald-800"
+                      >
+                        On-device
+                      </span>
+                    )}
+                    {isThem && turn.translationEngine === "offline-model" && (
+                      <span
+                        title="Translated with local on-device model"
+                        className="inline-flex items-center rounded-full bg-emerald-100 px-1.5 py-0.5 text-[10px] font-medium text-emerald-800"
+                      >
+                        Offline model
+                      </span>
+                    )}
+                    {isThem && turn.translationEngine === "offline-rules" && (
+                      <span
+                        title="Translated using offline phrasebook & Singlish rules"
+                        className="inline-flex items-center rounded-full bg-amber-100 px-1.5 py-0.5 text-[10px] font-medium text-amber-800"
+                      >
+                        Offline rules
+                      </span>
+                    )}
+                    {isThem && turn.fallbackFrom && turn.sttEngine !== "whisper-native" && (
                       <span
                         title={`Fallback from ${turn.fallbackFrom}`}
                         className="inline-flex items-center rounded-full bg-sky-100 px-1.5 py-0.5 text-[10px] font-medium text-sky-800"
@@ -584,7 +628,7 @@ export function ConversationScreen({
             />
             <button
               type="submit"
-              disabled={!typedSinhala.trim() || Boolean(busyLabel) || !isOnline}
+              disabled={!typedSinhala.trim() || Boolean(busyLabel) || !canTranslateTyped}
               className="min-h-11 rounded-xl bg-teal-700 px-4 text-sm font-semibold text-white disabled:opacity-50"
             >
               Go
@@ -666,11 +710,24 @@ export function ConversationScreen({
               </div>
 
               <span
-                title="Live Listen routes chunks to Gemini Flash Audio to separate overlapping English & Sinhala speech while preserving Modal credits"
-                className="inline-flex min-h-8 items-center gap-1 rounded-full border border-sky-200 bg-sky-50 px-2.5 text-[11px] font-medium text-sky-900"
+                title={
+                  effectiveRoute === "offline"
+                    ? "Live Listen routes Silero VAD chunks to on-device Whisper while offline"
+                    : "Live Listen routes Silero VAD chunks to Gemini Flash Audio to separate overlapping English & Sinhala speech while preserving Modal credits"
+                }
+                className={`inline-flex min-h-8 items-center gap-1 rounded-full border px-2.5 text-[11px] font-medium ${
+                  effectiveRoute === "offline"
+                    ? "border-emerald-200 bg-emerald-50 text-emerald-900"
+                    : "border-sky-200 bg-sky-50 text-sky-900"
+                }`}
               >
                 <Languages className="h-3.5 w-3.5" />
-                <span>Gemini EN+SI</span>
+                <span>
+                  {effectiveRoute === "offline" ? "On-Device Whisper" : "Gemini EN+SI"}
+                  {liveState.active && liveState.vadBackend
+                    ? ` · ${liveState.vadBackend === "silero" ? "Silero" : "Energy"}`
+                    : ""}
+                </span>
               </span>
             </div>
 
@@ -679,8 +736,7 @@ export function ConversationScreen({
               <button
                 type="button"
                 disabled={
-                  !isOnline ||
-                  !liveGeminiAvailable ||
+                  !canStartLive ||
                   liveState.starting ||
                   Boolean(busyLabel)
                 }
@@ -690,17 +746,19 @@ export function ConversationScreen({
                 <div className="flex items-center gap-2 text-base font-semibold">
                   <AudioLines className="h-6 w-6 shrink-0" />
                   <span>
-                    {!isOnline
-                      ? "Offline — Reconnect for Live Listen"
-                      : !liveGeminiAvailable
+                    {effectiveRoute === "offline" && !offlineSttAvailable
+                      ? "Offline — Load Whisper Model"
+                      : effectiveRoute === "online" && !liveGeminiAvailable && !offlineSttAvailable
                         ? "Gemini Audio Not Configured"
                         : liveState.starting
-                          ? "Starting Microphone..."
+                          ? "Starting Silero VAD..."
                           : "Start Live Listen"}
                   </span>
                 </div>
                 <span className="text-[11px] text-teal-100">
-                  Hands-free VAD via Gemini · separates overlapping EN &amp; SI
+                  {effectiveRoute === "offline"
+                    ? "Hands-free Silero VAD · On-device Whisper STT"
+                    : "Hands-free Silero VAD via Gemini · separates overlapping EN & SI"}
                 </span>
               </button>
             ) : (
@@ -781,7 +839,7 @@ export function ConversationScreen({
           /* Large Hold-to-Record Button */
           <button
             type="button"
-            disabled={Boolean(busyLabel) || !isOnline}
+            disabled={Boolean(busyLabel) || !canCaptureSpeech}
             onPointerDown={beginHold}
             onPointerUp={finishHold}
             onPointerCancel={finishHold}
@@ -796,13 +854,15 @@ export function ConversationScreen({
             <span className="truncate">
               {isRecording
                 ? `Recording ${formatTimer(elapsedSec)} / 1:00 — Release`
-                : !isOnline
-                  ? "Offline — Reconnect to Record"
+                : !canCaptureSpeech
+                  ? "Offline — Load Whisper Model"
                   : busyLabel
                     ? busyLabel
                     : rerecordTurnId
                       ? "Hold to Re-record"
-                      : "Hold to Record Sinhala"}
+                      : effectiveRoute === "offline"
+                        ? "Hold to Record (On-Device)"
+                        : "Hold to Record Sinhala"}
             </span>
           </button>
         )}

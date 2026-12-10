@@ -23,6 +23,7 @@ export interface Turn {
   englishText: string;
   sttEngine?: string;
   sttConfidence?: number;
+  translationEngine?: string;
   fallbackFrom?: string;
   fallbackReason?: string;
   isUncertain?: boolean;
@@ -101,7 +102,11 @@ export type TextSize = "S" | "M" | "L";
 
 export type VadSensitivity = "quiet" | "balanced" | "noisy";
 
+export type VadBackend = "silero" | "energy";
+
 export type InputMode = "ptt" | "live";
+
+export type ConnectivityMode = "auto" | "online" | "offline";
 
 export interface AppSettings {
   sttEngine: string;
@@ -110,4 +115,6 @@ export interface AppSettings {
   accessCode: string;
   defaultRegister: ReplyRegister;
   vadSensitivity: VadSensitivity;
+  apiBaseUrl: string;
+  connectivityMode: ConnectivityMode;
 }

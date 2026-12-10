@@ -6,6 +6,7 @@ import type {
   TranscribeResponse,
   TranslateAndSuggestResponse
 } from "../../shared/types";
+import { buildApiUrl, resolveApiBaseUrl } from "./platform";
 
 export class ApiClientError extends Error {
   readonly status: number;
@@ -15,6 +16,24 @@ export class ApiClientError extends Error {
     this.name = "ApiClientError";
     this.status = status;
   }
+}
+
+export function isNetworkUnreachableError(err: unknown): boolean {
+  if (err instanceof ApiClientError) {
+    return err.status === 0 || err.status === 502 || err.status === 503 || err.status === 504;
+  }
+  if (err instanceof TypeError) {
+    return true;
+  }
+  if (err instanceof DOMException && err.name === "AbortError") {
+    return true;
+  }
+  if (err instanceof Error) {
+    return /network|failed to fetch|load failed|offline|timeout|timed out|abort/i.test(
+      err.message
+    );
+  }
+  return false;
 }
 
 function buildHeaders(
@@ -37,15 +56,22 @@ async function parseError(res: Response): Promise<ApiClientError> {
   }
 }
 
-export async function fetchHealth(): Promise<HealthResponse> {
-  const res = await fetch("/api/health");
+export async function fetchHealth(opts?: {
+  apiBaseUrl?: string;
+}): Promise<HealthResponse> {
+  const baseUrl = resolveApiBaseUrl({ override: opts?.apiBaseUrl });
+  const res = await fetch(buildApiUrl("/api/health", baseUrl));
   if (!res.ok) throw await parseError(res);
   return (await res.json()) as HealthResponse;
 }
 
-export async function warmupStt(accessCode?: string): Promise<void> {
+export async function warmupStt(
+  accessCode?: string,
+  apiBaseUrl?: string
+): Promise<void> {
   try {
-    await fetch("/api/warmup", {
+    const baseUrl = resolveApiBaseUrl({ override: apiBaseUrl });
+    await fetch(buildApiUrl("/api/warmup", baseUrl), {
       method: "POST",
       headers: buildHeaders(accessCode)
     });
@@ -60,18 +86,23 @@ export async function transcribeAudio(params: {
   engine?: string;
   languageHint?: "si" | "si-en" | "si-en-live";
   accessCode?: string;
+  apiBaseUrl?: string;
 }): Promise<TranscribeResponse> {
   const query = new URLSearchParams();
   if (params.engine) query.set("engine", params.engine);
   query.set("languageHint", params.languageHint ?? "si-en");
 
-  const res = await fetch(`/api/transcribe?${query.toString()}`, {
-    method: "POST",
-    headers: buildHeaders(params.accessCode, {
-      "Content-Type": params.mimeType || "audio/webm"
-    }),
-    body: params.blob
-  });
+  const baseUrl = resolveApiBaseUrl({ override: params.apiBaseUrl });
+  const res = await fetch(
+    buildApiUrl(`/api/transcribe?${query.toString()}`, baseUrl),
+    {
+      method: "POST",
+      headers: buildHeaders(params.accessCode, {
+        "Content-Type": params.mimeType || "audio/webm"
+      }),
+      body: params.blob
+    }
+  );
   if (!res.ok) throw await parseError(res);
   return (await res.json()) as TranscribeResponse;
 }
@@ -81,8 +112,10 @@ export async function translateAndSuggestApi(params: {
   history: HistoryTurn[];
   conversationNote?: string;
   accessCode?: string;
+  apiBaseUrl?: string;
 }): Promise<TranslateAndSuggestResponse> {
-  const res = await fetch("/api/translate-and-suggest", {
+  const baseUrl = resolveApiBaseUrl({ override: params.apiBaseUrl });
+  const res = await fetch(buildApiUrl("/api/translate-and-suggest", baseUrl), {
     method: "POST",
     headers: buildHeaders(params.accessCode, {
       "Content-Type": "application/json"
@@ -103,8 +136,10 @@ export async function toSinhalaApi(params: {
   history: HistoryTurn[];
   conversationNote?: string;
   accessCode?: string;
+  apiBaseUrl?: string;
 }): Promise<ToSinhalaResponse> {
-  const res = await fetch("/api/to-sinhala", {
+  const baseUrl = resolveApiBaseUrl({ override: params.apiBaseUrl });
+  const res = await fetch(buildApiUrl("/api/to-sinhala", baseUrl), {
     method: "POST",
     headers: buildHeaders(params.accessCode, {
       "Content-Type": "application/json"

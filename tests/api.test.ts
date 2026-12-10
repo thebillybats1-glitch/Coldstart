@@ -6,7 +6,8 @@ import {
   handleToSinhala,
   handleTranscribe,
   handleTranslateAndSuggest,
-  handleWarmup
+  handleWarmup,
+  isAllowedCorsOrigin
 } from "../lib/api/handlers.js";
 import { RateLimiter } from "../lib/api/security.js";
 
@@ -356,5 +357,51 @@ describe("API handlers", () => {
     const [url, init] = mockFetch.mock.calls[0] as unknown as [string, RequestInit];
     expect(url).toBe("https://x--sinhaline-stt-whisper-web.modal.run/health");
     expect((init.headers as Record<string, string>).Authorization).toBe("Bearer modal_tok");
+  });
+
+  it("handles CORS preflight and allows Capacitor and Sinhaline origins", async () => {
+    expect(isAllowedCorsOrigin("https://localhost")).toBe(true);
+    expect(isAllowedCorsOrigin("capacitor://localhost")).toBe(true);
+    expect(isAllowedCorsOrigin("https://sinhaline.vercel.app")).toBe(true);
+    expect(isAllowedCorsOrigin("http://localhost:5173")).toBe(true);
+    expect(isAllowedCorsOrigin("https://evil.example.com")).toBe(false);
+    expect(
+      isAllowedCorsOrigin("https://custom.example.com", {
+        CORS_ALLOWED_ORIGINS: "https://custom.example.com"
+      })
+    ).toBe(true);
+
+    const preflightReq = createMockReq({
+      method: "OPTIONS",
+      url: "/api/transcribe",
+      headers: { origin: "https://localhost" }
+    });
+    const preflightRes = createMockRes();
+    await handleTranscribe(preflightReq, preflightRes.res, {
+      env: { GEMINI_API_KEY: "AQ.k1" }
+    });
+    expect(preflightRes.res.statusCode).toBe(204);
+    expect(preflightRes.headers.get("access-control-allow-origin")).toBe("https://localhost");
+    expect(preflightRes.headers.get("access-control-allow-headers")).toContain("X-App-Code");
+
+    const capReq = createMockReq({
+      method: "GET",
+      url: "/api/health",
+      headers: { origin: "capacitor://localhost" }
+    });
+    const capRes = createMockRes();
+    await handleHealth(capReq, capRes.res, { env: { GEMINI_API_KEY: "AQ.k1" } });
+    expect(capRes.res.statusCode).toBe(200);
+    expect(capRes.headers.get("access-control-allow-origin")).toBe("capacitor://localhost");
+
+    const blockedReq = createMockReq({
+      method: "GET",
+      url: "/api/health",
+      headers: { origin: "https://evil.example.com" }
+    });
+    const blockedRes = createMockRes();
+    await handleHealth(blockedReq, blockedRes.res, { env: { GEMINI_API_KEY: "AQ.k1" } });
+    expect(blockedRes.res.statusCode).toBe(200);
+    expect(blockedRes.headers.get("access-control-allow-origin")).toBeUndefined();
   });
 });

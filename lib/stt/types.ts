@@ -5,7 +5,8 @@ export type EngineId =
   | "groq-whisper-turbo"
   | "gemini-flash-audio"
   | "sinhaspeech-http"
-  | "azure-speech";
+  | "azure-speech"
+  | "whisper-native";
 
 export interface TranscribeOptions {
   languageHint?: LanguageHint;

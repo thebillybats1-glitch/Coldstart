@@ -18,6 +18,10 @@ import type { FetchLike } from "../stt/types.js";
 import { AnthropicLlmClient, DEFAULT_ANTHROPIC_MODEL } from "./anthropic-llm.js";
 import { GeminiLlmClient } from "./gemini-llm.js";
 import {
+  OfflineTranslationPipeline,
+  type OfflineTranslateAndSuggestResult
+} from "./offline/offline-translator.js";
+import {
   buildToSinhalaPrompts,
   buildTranslateAndSuggestPrompts
 } from "./prompts.js";
@@ -146,4 +150,41 @@ export async function toSinhala(
     ...result,
     register: req.register
   };
+}
+
+const FALLBACK_LLM_ERROR_CODES = new Set([
+  "NETWORK_ERROR",
+  "SERVER_ERROR",
+  "RATE_LIMIT"
+]);
+
+/**
+ * Translates via the online LLM when available, automatically falling back to
+ * the two-layer `OfflineTranslationPipeline` (local model -> Singlish + phrasebook)
+ * if the online LLM is unconfigured or unreachable.
+ */
+export async function translateAndSuggestWithFallback(
+  client: LlmClient | null,
+  input: z.infer<typeof TranslateAndSuggestRequestSchema>,
+  offlinePipeline: OfflineTranslationPipeline = new OfflineTranslationPipeline()
+): Promise<
+  TranslateAndSuggestResponse & {
+    translationEngine?: OfflineTranslateAndSuggestResult["translationEngine"] | "online";
+  }
+> {
+  if (!client) {
+    return offlinePipeline.translateAndSuggest(input);
+  }
+  try {
+    const online = await translateAndSuggest(client, input);
+    return {
+      ...online,
+      translationEngine: "online"
+    };
+  } catch (err) {
+    if (err instanceof LlmError && FALLBACK_LLM_ERROR_CODES.has(err.code)) {
+      return offlinePipeline.translateAndSuggest(input);
+    }
+    throw err;
+  }
 }

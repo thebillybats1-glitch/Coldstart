@@ -9,6 +9,7 @@ import type {
   ReplyRegister,
   SuggestedReply,
   Turn,
+  VadBackend,
   VadSensitivity
 } from "../shared/types";
 import { ConversationScreen } from "./components/ConversationScreen";
@@ -19,12 +20,20 @@ import { TurnDetailSheet } from "./components/TurnDetailSheet";
 import {
   ApiClientError,
   fetchHealth,
-  toSinhalaApi,
-  transcribeAudio,
-  translateAndSuggestApi,
   warmupStt
 } from "./lib/api-client";
 import { triggerHaptic } from "./lib/haptics";
+import {
+  isOfflineSttReady,
+  isOfflineTranslateReady,
+  resolveEffectiveRoute,
+  toSinhalaHybrid,
+  transcribeHybrid,
+  translateAndSuggestHybrid
+} from "./lib/hybrid-client";
+import { initOfflineSttProvider } from "./lib/offline-stt";
+import { initOfflineTranslateProvider } from "./lib/offline-translate";
+import { subscribeNetworkStatus } from "./lib/platform";
 import {
   startLiveVadSession,
   type LiveVadSession
@@ -62,6 +71,7 @@ export interface LiveListenState {
   level: number;
   activeSpeechMs: number;
   pendingCount: number;
+  vadBackend: VadBackend | null;
 }
 
 const INITIAL_LIVE_STATE: LiveListenState = {
@@ -72,7 +82,8 @@ const INITIAL_LIVE_STATE: LiveListenState = {
   mutedByTts: false,
   level: 0,
   activeSpeechMs: 0,
-  pendingCount: 0
+  pendingCount: 0,
+  vadBackend: null
 };
 
 function makeTurnId(): string {
@@ -157,6 +168,8 @@ export function App() {
   const [rerecordTurnId, setRerecordTurnId] = useState<string | null>(null);
   const [inputMode, setInputMode] = useState<InputMode>("ptt");
   const [liveState, setLiveState] = useState<LiveListenState>(INITIAL_LIVE_STATE);
+  const [offlineSttAvailable, setOfflineSttAvailable] = useState(false);
+  const [offlineTranslateAvailable, setOfflineTranslateAvailable] = useState(false);
   const lastWarmupRef = useRef(0);
   const liveSessionRef = useRef<LiveVadSession | null>(null);
   const liveQueueRef = useRef<LiveTurnQueue | null>(null);
@@ -168,6 +181,11 @@ export function App() {
     );
   }, [conversations, activeId]);
 
+  const effectiveRoute = resolveEffectiveRoute({
+    isOnline,
+    connectivityMode: settings.connectivityMode
+  });
+
   // Keep refs synchronized so async Live Listen queue callbacks never read stale closures
   const activeConversationRef = useRef<Conversation>(activeConversation);
   activeConversationRef.current = activeConversation;
@@ -175,6 +193,8 @@ export function App() {
   settingsRef.current = settings;
   const healthRef = useRef<HealthResponse | null>(health);
   healthRef.current = health;
+  const isOnlineRef = useRef<boolean>(isOnline);
+  isOnlineRef.current = isOnline;
 
   useEffect(() => {
     if (activeConversation.id !== activeId) {
@@ -195,34 +215,53 @@ export function App() {
   }, [settings]);
 
   useEffect(() => {
-    const onOnline = () => setIsOnline(true);
-    const onOffline = () => setIsOnline(false);
-    window.addEventListener("online", onOnline);
-    window.addEventListener("offline", onOffline);
-    return () => {
-      window.removeEventListener("online", onOnline);
-      window.removeEventListener("offline", onOffline);
-    };
+    return subscribeNetworkStatus(setIsOnline);
   }, []);
 
   useEffect(() => {
-    if (!isOnline) return;
-    void fetchHealth()
+    initOfflineSttProvider();
+    initOfflineTranslateProvider();
+    let cancelled = false;
+    const refreshOfflineCapabilities = async () => {
+      const [sttOk, translateOk] = await Promise.all([
+        isOfflineSttReady(),
+        isOfflineTranslateReady()
+      ]);
+      if (!cancelled) {
+        setOfflineSttAvailable(sttOk);
+        setOfflineTranslateAvailable(translateOk);
+      }
+    };
+    void refreshOfflineCapabilities();
+    return () => {
+      cancelled = true;
+    };
+  }, [screen, isOnline, settings.connectivityMode]);
+
+  useEffect(() => {
+    if (effectiveRoute === "offline") return;
+    void fetchHealth({ apiBaseUrl: settings.apiBaseUrl })
       .then((res) => setHealth(res))
       .catch(() => {
         // Offline or dev server unavailable
       });
-  }, [isOnline]);
+  }, [effectiveRoute, settings.apiBaseUrl]);
 
   const requestSttWarmup = useCallback(() => {
-    if (!isOnline) return;
+    if (effectiveRoute === "offline") return;
     if (!health?.availableEngines.includes("sinhaspeech-http")) return;
     if (settings.sttEngine && settings.sttEngine !== "sinhaspeech-http") return;
     const now = Date.now();
     if (now - lastWarmupRef.current <= 120_000) return;
     lastWarmupRef.current = now;
-    void warmupStt(settings.accessCode);
-  }, [isOnline, health, settings.sttEngine, settings.accessCode]);
+    void warmupStt(settings.accessCode, settings.apiBaseUrl);
+  }, [
+    effectiveRoute,
+    health,
+    settings.sttEngine,
+    settings.accessCode,
+    settings.apiBaseUrl
+  ]);
 
   useEffect(() => {
     requestSttWarmup();
@@ -271,17 +310,28 @@ export function App() {
   const startLiveListen = useCallback(async () => {
     if (liveSessionRef.current) return;
     setErrorState(null);
-    if (!isOnline) {
+
+    const routeNow = resolveEffectiveRoute({
+      isOnline: isOnlineRef.current,
+      connectivityMode: settingsRef.current.connectivityMode
+    });
+    const offlineReady = await isOfflineSttReady();
+    setOfflineSttAvailable(offlineReady);
+
+    if (routeNow === "offline" && !offlineReady) {
       triggerHaptic("error");
       setErrorState({
-        message: "You are offline. Reconnect to use Live Listen."
+        message:
+          "You are offline and no on-device Whisper model is loaded yet. Reconnect or load an offline model in Settings."
       });
       return;
     }
 
     if (
+      routeNow === "online" &&
       healthRef.current &&
-      !healthRef.current.availableEngines.includes("gemini-flash-audio")
+      !healthRef.current.availableEngines.includes("gemini-flash-audio") &&
+      !offlineReady
     ) {
       triggerHaptic("error");
       setErrorState({
@@ -290,7 +340,8 @@ export function App() {
       return;
     }
 
-    // Live Listen routes directly to gemini-flash-audio (does NOT warm up Modal T4)
+    // Live Listen routes directly to gemini-flash-audio when online (does NOT warm up Modal T4)
+    // and to on-device Whisper when offline.
     setLiveState((prev) => ({ ...prev, starting: true }));
 
     const targetConversationId = activeConversationRef.current.id;
@@ -307,20 +358,25 @@ export function App() {
     const queue = new LiveTurnQueue(
       {
         transcribe: async (segment) => {
-          return transcribeAudio({
+          return transcribeHybrid({
             blob: segment.blob,
             mimeType: segment.mimeType,
-            engine: "gemini-flash-audio",
-            languageHint: "si-en-live",
-            accessCode: settingsRef.current.accessCode
+            mode: "live",
+            isOnline: isOnlineRef.current,
+            connectivityMode: settingsRef.current.connectivityMode,
+            accessCode: settingsRef.current.accessCode,
+            apiBaseUrl: settingsRef.current.apiBaseUrl
           });
         },
         translateAndSuggest: async ({ sinhalaText, history, conversationNote }) =>
-          translateAndSuggestApi({
+          translateAndSuggestHybrid({
             sinhalaText,
             history,
             conversationNote,
-            accessCode: settingsRef.current.accessCode
+            isOnline: isOnlineRef.current,
+            connectivityMode: settingsRef.current.connectivityMode,
+            accessCode: settingsRef.current.accessCode,
+            apiBaseUrl: settingsRef.current.apiBaseUrl
           })
       },
       {
@@ -368,6 +424,9 @@ export function App() {
         },
         updateTurnTranslated: (turnId, translated) => {
           const now = new Date().toISOString();
+          const translationEngine = (
+            translated as { translationEngine?: string }
+          ).translationEngine;
           mutateTargetConversation((conv) => ({
             ...conv,
             updatedAt: now,
@@ -376,6 +435,7 @@ export function App() {
                 ? {
                     ...t,
                     englishText: translated.englishText,
+                    translationEngine,
                     isUncertain: translated.isUncertain,
                     uncertaintyNote: translated.uncertaintyNote,
                     status: "ready"
@@ -441,7 +501,8 @@ export function App() {
             level: telemetry.level,
             isSpeaking: telemetry.isSpeaking,
             mutedByTts: telemetry.mutedByTts,
-            activeSpeechMs: telemetry.activeSpeechMs
+            activeSpeechMs: telemetry.activeSpeechMs,
+            vadBackend: telemetry.backend
           }));
         },
         onError: (message) => {
@@ -457,7 +518,8 @@ export function App() {
         ...prev,
         active: true,
         paused: false,
-        starting: false
+        starting: false,
+        vadBackend: session.backend
       }));
     } catch (err) {
       queue.dispose();
@@ -466,7 +528,7 @@ export function App() {
       setLiveState(INITIAL_LIVE_STATE);
       setErrorState(toErrorState(err, "Could not start Live Listen."));
     }
-  }, [isOnline, stopLiveListen]);
+  }, [stopLiveListen]);
 
   const toggleLivePause = useCallback(() => {
     const session = liveSessionRef.current;
@@ -502,12 +564,12 @@ export function App() {
     [stopLiveListen]
   );
 
-  // Stop Live Listen automatically when going offline, backgrounding tab, or unmounting
+  // Stop Live Listen when going offline ONLY if no on-device offline STT model is ready
   useEffect(() => {
-    if (!isOnline && liveSessionRef.current) {
+    if (effectiveRoute === "offline" && !offlineSttAvailable && liveSessionRef.current) {
       void stopLiveListen({ flush: false });
     }
-  }, [isOnline, stopLiveListen]);
+  }, [effectiveRoute, offlineSttAvailable, stopLiveListen]);
 
   useEffect(() => {
     const onVisibility = () => {
@@ -547,11 +609,14 @@ export function App() {
       activeConversation.turns,
       params.replaceTurnId
     );
-    const translated = await translateAndSuggestApi({
+    const translated = await translateAndSuggestHybrid({
       sinhalaText: params.sinhalaText,
       history,
       conversationNote: activeConversation.note,
-      accessCode: settings.accessCode
+      isOnline,
+      connectivityMode: settings.connectivityMode,
+      accessCode: settings.accessCode,
+      apiBaseUrl: settings.apiBaseUrl
     });
 
     const now = new Date().toISOString();
@@ -569,6 +634,7 @@ export function App() {
             englishText: translated.englishText,
             sttEngine: params.sttEngine ?? t.sttEngine,
             sttConfidence: params.sttConfidence ?? t.sttConfidence,
+            translationEngine: translated.translationEngine,
             fallbackFrom: params.fallbackFrom,
             fallbackReason: params.fallbackReason,
             isUncertain: translated.isUncertain,
@@ -590,6 +656,7 @@ export function App() {
         englishText: translated.englishText,
         sttEngine: params.sttEngine,
         sttConfidence: params.sttConfidence,
+        translationEngine: translated.translationEngine,
         fallbackFrom: params.fallbackFrom,
         fallbackReason: params.fallbackReason,
         isUncertain: translated.isUncertain,
@@ -612,18 +679,27 @@ export function App() {
     durationMs: number
   ) => {
     setErrorState(null);
-    if (!isOnline) {
+    const offlineReady = await isOfflineSttReady();
+    setOfflineSttAvailable(offlineReady);
+
+    if (effectiveRoute === "offline" && !offlineReady) {
       triggerHaptic("error");
       setErrorState({
-        message: "You are offline. Reconnect to transcribe and translate speech."
+        message:
+          "You are offline and no on-device Whisper model is loaded yet. Reconnect or load an offline model in Settings."
       });
       return;
     }
 
-    setBusyLabel("Transcribing Sinhala...");
+    setBusyLabel(
+      effectiveRoute === "offline"
+        ? "Transcribing on device..."
+        : "Transcribing Sinhala..."
+    );
     const usingSinhaSpeech =
-      settings.sttEngine === "sinhaspeech-http" ||
-      (!settings.sttEngine && health?.defaultEngine === "sinhaspeech-http");
+      effectiveRoute === "online" &&
+      (settings.sttEngine === "sinhaspeech-http" ||
+        (!settings.sttEngine && health?.defaultEngine === "sinhaspeech-http"));
     const coldStartTimer = usingSinhaSpeech
       ? window.setTimeout(() => {
           setBusyLabel("Waking up speech engine (first use can take ~20s)...");
@@ -631,12 +707,15 @@ export function App() {
       : undefined;
 
     try {
-      const stt = await transcribeAudio({
+      const stt = await transcribeHybrid({
         blob,
         mimeType,
-        engine: settings.sttEngine || undefined,
-        languageHint: "si-en",
-        accessCode: settings.accessCode
+        mode: "ptt",
+        isOnline,
+        connectivityMode: settings.connectivityMode,
+        preferredPttEngine: settings.sttEngine || undefined,
+        accessCode: settings.accessCode,
+        apiBaseUrl: settings.apiBaseUrl
       });
       if (coldStartTimer !== undefined) {
         window.clearTimeout(coldStartTimer);
@@ -676,7 +755,9 @@ export function App() {
 
   const handleTypedSinhala = async (sinhalaText: string) => {
     setErrorState(null);
-    if (!isOnline) {
+    const offlineTranslateReady = await isOfflineTranslateReady();
+    setOfflineTranslateAvailable(offlineTranslateReady);
+    if (effectiveRoute === "offline" && !offlineTranslateReady) {
       setErrorState({
         message: "You are offline. Reconnect to translate new Sinhala text."
       });
@@ -702,11 +783,14 @@ export function App() {
     setBusyLabel("Re-translating...");
     try {
       const history = buildHistoryWindow(activeConversation.turns, turnId);
-      const translated = await translateAndSuggestApi({
+      const translated = await translateAndSuggestHybrid({
         sinhalaText: editedSinhala,
         history,
         conversationNote: activeConversation.note,
-        accessCode: settings.accessCode
+        isOnline,
+        connectivityMode: settings.connectivityMode,
+        accessCode: settings.accessCode,
+        apiBaseUrl: settings.apiBaseUrl
       });
 
       const now = new Date().toISOString();
@@ -719,6 +803,7 @@ export function App() {
                 ...t,
                 sinhalaText: editedSinhala,
                 englishText: translated.englishText,
+                translationEngine: translated.translationEngine,
                 isUncertain: translated.isUncertain,
                 uncertaintyNote: translated.uncertaintyNote,
                 userEdited: true,
@@ -746,12 +831,15 @@ export function App() {
     setBusyLabel("Translating reply...");
     try {
       const history = buildHistoryWindow(activeConversation.turns);
-      return await toSinhalaApi({
+      return await toSinhalaHybrid({
         englishText,
         register,
         history,
         conversationNote: activeConversation.note,
-        accessCode: settings.accessCode
+        isOnline,
+        connectivityMode: settings.connectivityMode,
+        accessCode: settings.accessCode,
+        apiBaseUrl: settings.apiBaseUrl
       });
     } catch (err) {
       const nextErr = toErrorState(err, "Could not translate reply.");
@@ -880,6 +968,9 @@ export function App() {
           conversation={activeConversation}
           settings={settings}
           isOnline={isOnline}
+          effectiveRoute={effectiveRoute}
+          offlineSttAvailable={offlineSttAvailable}
+          offlineTranslateAvailable={offlineTranslateAvailable}
           consentDismissed={consentDismissed}
           onDismissConsent={() => {
             setConsentDismissed(true);

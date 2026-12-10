@@ -40,6 +40,34 @@ export type SpeakSinhalaResult =
 export const NO_SINHALA_VOICE_MESSAGE =
   "No Sinhala voice on this device — show the Sinhala card or read the Singlish guide above.";
 
+const TTS_ECHO_TAIL_MS = 250;
+let activeTtsCount = 0;
+let ttsTailUntilMs = 0;
+
+function markTtsStarted(): void {
+  activeTtsCount++;
+}
+
+function markTtsStopped(): void {
+  activeTtsCount = Math.max(0, activeTtsCount - 1);
+  ttsTailUntilMs = Date.now() + TTS_ECHO_TAIL_MS;
+}
+
+/**
+ * Returns true while Sinhala TTS is actively speaking or within the short
+ * acoustic echo cooldown tail immediately after playback finishes.
+ */
+export function isTtsSpeaking(): boolean {
+  if (activeTtsCount > 0 || Date.now() < ttsTailUntilMs) {
+    return true;
+  }
+  try {
+    return typeof window !== "undefined" && Boolean(window.speechSynthesis?.speaking);
+  } catch {
+    return false;
+  }
+}
+
 function getDefaultSynth(): SpeechSynthesisLike | null {
   if (typeof window === "undefined" || !("speechSynthesis" in window)) {
     return null;
@@ -97,6 +125,8 @@ export function getSinhalaTtsStatus(
 export function stopSpeaking(
   synth: SpeechSynthesisLike | null = getDefaultSynth()
 ): void {
+  activeTtsCount = 0;
+  ttsTailUntilMs = Date.now() + TTS_ECHO_TAIL_MS;
   try {
     synth?.cancel();
   } catch {
@@ -179,10 +209,19 @@ export function speakSinhala(
   utterance.rate = 0.92;
   utterance.pitch = 1.0;
   utterance.voice = status.voice;
-  utterance.onend = () => opts?.onEnd?.();
-  utterance.onerror = () => opts?.onError?.();
+  let settled = false;
+  const finish = (cb?: () => void) => {
+    if (settled) return;
+    settled = true;
+    markTtsStopped();
+    cb?.();
+  };
+  utterance.onend = () => finish(opts?.onEnd);
+  utterance.onerror = () => finish(opts?.onError);
 
   synth.cancel();
+  activeTtsCount = 0;
+  markTtsStarted();
   synth.speak(utterance);
 
   return {
