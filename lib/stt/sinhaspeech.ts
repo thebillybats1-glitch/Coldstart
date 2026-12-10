@@ -7,11 +7,27 @@ import {
   type TranscribeResult
 } from "./types.js";
 
+export const DEFAULT_SINHASPEECH_TIMEOUT_MS = 30_000;
+
 export interface SinhaSpeechAdapterConfig {
   endpointUrl: string;
   token?: string;
   name?: string;
+  timeoutMs?: number;
+  healthUrl?: string;
   fetchFn?: FetchLike;
+}
+
+export function deriveHealthUrl(endpointUrl: string): string {
+  const url = new URL(endpointUrl.trim());
+  if (url.pathname.endsWith("/transcribe")) {
+    url.pathname = `${url.pathname.slice(0, -"/transcribe".length)}/health`;
+  } else {
+    url.pathname = "/health";
+  }
+  url.search = "";
+  url.hash = "";
+  return url.toString();
 }
 
 interface SinhaSpeechResponse {
@@ -22,18 +38,57 @@ interface SinhaSpeechResponse {
   error?: string;
 }
 
+export interface SinhaSpeechWarmupResult {
+  ok: boolean;
+  status?: number;
+  latencyMs: number;
+}
+
 export class SinhaSpeechHttpAdapter implements SpeechToText {
   readonly id = "sinhaspeech-http" as const;
   readonly name: string;
   private readonly endpointUrl: string;
+  private readonly healthUrl: string;
   private readonly token?: string;
+  private readonly timeoutMs: number;
   private readonly fetchFn: FetchLike;
 
   constructor(config: SinhaSpeechAdapterConfig) {
     this.endpointUrl = config.endpointUrl.trim();
+    this.healthUrl = config.healthUrl?.trim() || deriveHealthUrl(this.endpointUrl);
     this.token = config.token?.trim() || undefined;
     this.name = config.name ?? "SinhaSpeech Whisper (HTTP)";
+    this.timeoutMs =
+      typeof config.timeoutMs === "number" && Number.isFinite(config.timeoutMs) && config.timeoutMs > 0
+        ? config.timeoutMs
+        : DEFAULT_SINHASPEECH_TIMEOUT_MS;
     this.fetchFn = config.fetchFn ?? fetch;
+  }
+
+  async warmup(signal?: AbortSignal): Promise<SinhaSpeechWarmupResult> {
+    const startedAt = performance.now();
+    const headers: Record<string, string> = {};
+    if (this.token) {
+      headers.Authorization = `Bearer ${this.token}`;
+    }
+
+    try {
+      const response = await this.fetchFn(this.healthUrl, {
+        method: "GET",
+        headers,
+        signal: signal ?? AbortSignal.timeout(25_000)
+      });
+      return {
+        ok: response.ok,
+        status: response.status,
+        latencyMs: Math.round(performance.now() - startedAt)
+      };
+    } catch {
+      return {
+        ok: false,
+        latencyMs: Math.round(performance.now() - startedAt)
+      };
+    }
   }
 
   async transcribe(
@@ -60,7 +115,7 @@ export class SinhaSpeechHttpAdapter implements SpeechToText {
         method: "POST",
         headers,
         body: form,
-        signal: opts?.signal ?? AbortSignal.timeout(45_000)
+        signal: opts?.signal ?? AbortSignal.timeout(this.timeoutMs)
       });
     } catch (error) {
       throw new SttError(

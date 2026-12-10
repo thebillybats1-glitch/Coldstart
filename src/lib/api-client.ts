@@ -43,6 +43,17 @@ export async function fetchHealth(): Promise<HealthResponse> {
   return (await res.json()) as HealthResponse;
 }
 
+export async function warmupStt(accessCode?: string): Promise<void> {
+  try {
+    await fetch("/api/warmup", {
+      method: "POST",
+      headers: buildHeaders(accessCode)
+    });
+  } catch {
+    // Best-effort background warmup; ignore network or offline errors
+  }
+}
+
 export async function transcribeAudio(params: {
   blob: Blob;
   mimeType: string;

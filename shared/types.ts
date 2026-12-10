@@ -62,6 +62,15 @@ export interface TranscribeResponse {
   confidence?: number;
   engine: string;
   latencyMs: number;
+  fallbackFrom?: string;
+  fallbackReason?: string;
+}
+
+export interface WarmupResponse {
+  ok: true;
+  warmed: boolean;
+  reason?: string;
+  latencyMs?: number;
 }
 
 export interface TranslateAndSuggestResponse {

@@ -33,6 +33,7 @@ interface ConversationScreenProps {
   onSelectSuggestedReply: (reply: SuggestedReply) => void;
   onOpenCustomReply: () => void;
   onRecordedAudio: (blob: Blob, mimeType: string, durationMs: number) => Promise<void>;
+  onRecordStart?: () => void;
   onSubmitTypedSinhala: (sinhalaText: string) => Promise<void>;
   rerecordTurnId: string | null;
   onCancelRerecord: () => void;
@@ -53,6 +54,7 @@ export function ConversationScreen({
   onSelectSuggestedReply,
   onOpenCustomReply,
   onRecordedAudio,
+  onRecordStart,
   onSubmitTypedSinhala,
   rerecordTurnId,
   onCancelRerecord
@@ -92,6 +94,7 @@ export function ConversationScreen({
 
   const beginHold = async (e: React.PointerEvent<HTMLButtonElement>) => {
     if (busyLabel || isRecording) return;
+    onRecordStart?.();
     e.preventDefault();
     setMicError(null);
     onClearError();

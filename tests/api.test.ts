@@ -5,7 +5,8 @@ import {
   handleHealth,
   handleToSinhala,
   handleTranscribe,
-  handleTranslateAndSuggest
+  handleTranslateAndSuggest,
+  handleWarmup
 } from "../lib/api/handlers.js";
 import { RateLimiter } from "../lib/api/security.js";
 
@@ -245,5 +246,115 @@ describe("API handlers", () => {
       singlishText: "karunaakaralaa methanin nawaththanna.",
       register: "polite"
     });
+  });
+
+  it("POST /api/transcribe falls back to gemini-flash-audio when sinhaspeech-http fails in auto mode", async () => {
+    const warnSpy = vi.spyOn(console, "warn").mockImplementation(() => {});
+    const mockFetch = vi.fn(async (input: RequestInfo | URL) => {
+      const url = typeof input === "string" ? input : input.toString();
+      if (url.includes("modal.run")) {
+        return new Response("upstream error", { status: 502 });
+      }
+      return new Response(
+        JSON.stringify({
+          candidates: [{ content: { parts: [{ text: "ඔව් හරි" }] } }]
+        }),
+        { status: 200 }
+      );
+    });
+
+    const env = {
+      SINHASPEECH_API_URL: "https://x--sinhaline-stt-whisper-web.modal.run/transcribe",
+      SINHASPEECH_API_TOKEN: "tok",
+      GEMINI_API_KEY: "AQ.k1"
+    };
+
+    try {
+      const autoReq = createMockReq({
+        method: "POST",
+        url: "/api/transcribe",
+        headers: { "content-type": "audio/webm" },
+        body: new Uint8Array([10, 20, 30])
+      });
+      const autoRes = createMockRes();
+      await handleTranscribe(autoReq, autoRes.res, {
+        env,
+        fetchFn: mockFetch,
+        rateLimiter: new RateLimiter(60, 60_000)
+      });
+      expect(autoRes.res.statusCode).toBe(200);
+      expect(autoRes.json()).toMatchObject({
+        text: "ඔව් හරි",
+        engine: "gemini-flash-audio",
+        fallbackFrom: "sinhaspeech-http",
+        fallbackReason: "SERVER_ERROR"
+      });
+
+      const explicitReq = createMockReq({
+        method: "POST",
+        url: "/api/transcribe?engine=sinhaspeech-http",
+        headers: { "content-type": "audio/webm" },
+        body: new Uint8Array([10, 20, 30])
+      });
+      const explicitRes = createMockRes();
+      await handleTranscribe(explicitReq, explicitRes.res, {
+        env,
+        fetchFn: mockFetch,
+        rateLimiter: new RateLimiter(60, 60_000)
+      });
+      expect(explicitRes.res.statusCode).toBe(502);
+      expect(explicitRes.json().fallbackFrom).toBeUndefined();
+    } finally {
+      warnSpy.mockRestore();
+    }
+  });
+
+  it("GET/POST /api/warmup handles unconfigured, configured, and APP_ACCESS_CODE auth", async () => {
+    const unconfReq = createMockReq({ method: "POST", url: "/api/warmup" });
+    const unconfRes = createMockRes();
+    await handleWarmup(unconfReq, unconfRes.res, {
+      env: { GEMINI_API_KEY: "AQ.k1" },
+      rateLimiter: new RateLimiter(10, 60_000)
+    });
+    expect(unconfRes.res.statusCode).toBe(200);
+    expect(unconfRes.json()).toEqual({
+      ok: true,
+      warmed: false,
+      reason: "not-configured"
+    });
+
+    const unauthReq = createMockReq({ method: "POST", url: "/api/warmup" });
+    const unauthRes = createMockRes();
+    await handleWarmup(unauthReq, unauthRes.res, {
+      env: {
+        APP_ACCESS_CODE: "pass123",
+        SINHASPEECH_API_URL: "https://x--sinhaline-stt-whisper-web.modal.run/transcribe"
+      },
+      rateLimiter: new RateLimiter(10, 60_000)
+    });
+    expect(unauthRes.res.statusCode).toBe(401);
+
+    const mockFetch = vi.fn(async () => new Response('{"ok":true}', { status: 200 }));
+    const confReq = createMockReq({
+      method: "POST",
+      url: "/api/warmup",
+      headers: { "x-app-code": "pass123" }
+    });
+    const confRes = createMockRes();
+    await handleWarmup(confReq, confRes.res, {
+      env: {
+        APP_ACCESS_CODE: "pass123",
+        SINHASPEECH_API_URL: "https://x--sinhaline-stt-whisper-web.modal.run/transcribe",
+        SINHASPEECH_API_TOKEN: "modal_tok"
+      },
+      fetchFn: mockFetch,
+      rateLimiter: new RateLimiter(10, 60_000)
+    });
+    expect(confRes.res.statusCode).toBe(200);
+    expect(confRes.json()).toMatchObject({ ok: true, warmed: true });
+    expect(mockFetch).toHaveBeenCalledTimes(1);
+    const [url, init] = mockFetch.mock.calls[0] as unknown as [string, RequestInit];
+    expect(url).toBe("https://x--sinhaline-stt-whisper-web.modal.run/health");
+    expect((init.headers as Record<string, string>).Authorization).toBe("Bearer modal_tok");
   });
 });

@@ -7,7 +7,8 @@ import {
   handleHealth,
   handleToSinhala,
   handleTranscribe,
-  handleTranslateAndSuggest
+  handleTranslateAndSuggest,
+  handleWarmup
 } from "./lib/api/handlers.js";
 
 function localApiPlugin(): Plugin {
@@ -21,6 +22,10 @@ function localApiPlugin(): Plugin {
         const pathname = (req.url || "").split("?")[0];
         if (pathname === "/api/health") {
           await handleHealth(req, res);
+          return;
+        }
+        if (pathname === "/api/warmup") {
+          await handleWarmup(req, res);
           return;
         }
         if (pathname === "/api/transcribe") {

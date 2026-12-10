@@ -19,3 +19,7 @@ bench/ground_truth.json
 *.log
 .DS_Store
 Thumbs.db
+
+# Modal Python venv & cache
+services/sinhaspeech-modal/.venv/
+__pycache__/

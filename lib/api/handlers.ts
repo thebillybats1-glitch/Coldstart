@@ -5,8 +5,9 @@ import {
 } from "../../shared/schemas.js";
 import type { HealthResponse, TranscribeResponse } from "../../shared/types.js";
 import { LlmError, resolveLlmClient, toSinhala, translateAndSuggest } from "../llm/index.js";
+import { SinhaSpeechHttpAdapter } from "../stt/sinhaspeech.js";
 import { resolveEngines } from "../stt/registry.js";
-import { SttError, type FetchLike, type LanguageHint } from "../stt/types.js";
+import { SttError, type FetchLike, type LanguageHint, type SttErrorCode } from "../stt/types.js";
 import {
   getClientIp,
   MAX_AUDIO_BYTES,
@@ -22,6 +23,33 @@ export interface ApiDeps {
 }
 
 const defaultRateLimiter = new RateLimiter(60, 60_000);
+const defaultWarmupRateLimiter = new RateLimiter(10, 60_000);
+
+const FALLBACK_STT_ERROR_CODES = new Set<SttErrorCode>([
+  "NETWORK_ERROR",
+  "SERVER_ERROR",
+  "RATE_LIMIT",
+  "AUTH_ERROR",
+  "EMPTY_RESPONSE"
+]);
+
+function sendTranscribeError(res: ServerResponse, err: unknown): void {
+  if (err instanceof SttError) {
+    const status =
+      err.code === "RATE_LIMIT"
+        ? 429
+        : err.code === "UNSUPPORTED_FORMAT"
+          ? 415
+          : err.code === "BAD_REQUEST"
+            ? 400
+            : 502;
+    sendJson(res, status, { error: err.message, code: err.code });
+    return;
+  }
+  sendJson(res, 500, {
+    error: err instanceof Error ? err.message : "Unexpected transcription error."
+  });
+}
 
 function sendJson(res: ServerResponse, status: number, body: unknown): void {
   const payload = JSON.stringify(body);
@@ -257,22 +285,76 @@ export async function handleTranscribe(
     };
     sendJson(res, 200, responseBody);
   } catch (err) {
-    if (err instanceof SttError) {
-      const status =
-        err.code === "RATE_LIMIT"
-          ? 429
-          : err.code === "UNSUPPORTED_FORMAT"
-            ? 415
-            : err.code === "BAD_REQUEST"
-              ? 400
-              : 502;
-      sendJson(res, status, { error: err.message, code: err.code });
-      return;
+    const geminiFallback = configured.find((e) => e.meta.id === "gemini-flash-audio");
+    const shouldFallback =
+      !requestedEngine &&
+      selected.meta.id === "sinhaspeech-http" &&
+      err instanceof SttError &&
+      FALLBACK_STT_ERROR_CODES.has(err.code) &&
+      geminiFallback !== undefined;
+
+    if (shouldFallback && geminiFallback) {
+      console.warn(
+        `[transcribe] sinhaspeech-http failed (${err.code}), falling back to gemini-flash-audio`
+      );
+      try {
+        const fallbackResult = await geminiFallback.adapter.transcribe(audioBytes, mimeType, {
+          languageHint
+        });
+        const responseBody: TranscribeResponse = {
+          text: fallbackResult.text,
+          confidence: fallbackResult.confidence,
+          engine: geminiFallback.meta.id,
+          latencyMs: fallbackResult.latencyMs,
+          fallbackFrom: "sinhaspeech-http",
+          fallbackReason: err.code
+        };
+        sendJson(res, 200, responseBody);
+        return;
+      } catch (fallbackErr) {
+        sendTranscribeError(res, fallbackErr);
+        return;
+      }
     }
-    sendJson(res, 500, {
-      error: err instanceof Error ? err.message : "Unexpected transcription error."
-    });
+
+    sendTranscribeError(res, err);
   }
+}
+
+export async function handleWarmup(
+  req: IncomingMessage,
+  res: ServerResponse,
+  deps: ApiDeps = {}
+): Promise<void> {
+  if (req.method !== "GET" && req.method !== "POST") {
+    sendJson(res, 405, { error: "Method not allowed" });
+    return;
+  }
+
+  const env = deps.env ?? process.env;
+  const limiter = deps.rateLimiter ?? defaultWarmupRateLimiter;
+  if (!enforceAccessAndRateLimit(req, res, env, limiter)) {
+    return;
+  }
+
+  const { configured } = resolveEngines(env, ["sinhaspeech-http"], deps.fetchFn);
+  const adapter = configured[0]?.adapter;
+  if (!(adapter instanceof SinhaSpeechHttpAdapter)) {
+    sendJson(res, 200, {
+      ok: true,
+      warmed: false,
+      reason: "not-configured"
+    });
+    return;
+  }
+
+  const result = await adapter.warmup(AbortSignal.timeout(25_000));
+  sendJson(res, 200, {
+    ok: true,
+    warmed: result.ok,
+    latencyMs: result.latencyMs,
+    ...(result.ok ? {} : { reason: "unreachable" })
+  });
 }
 
 async function readJsonBody(

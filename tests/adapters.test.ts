@@ -9,6 +9,7 @@ import {
 import { GroqWhisperAdapter } from "../lib/stt/groq.js";
 import { geminiMimeType, mimeForFilePath, stripMimeParams } from "../lib/stt/mime.js";
 import { resolveEngines } from "../lib/stt/registry.js";
+import { deriveHealthUrl, SinhaSpeechHttpAdapter } from "../lib/stt/sinhaspeech.js";
 import { SttError } from "../lib/stt/types.js";
 
 const SAMPLE_AUDIO = new Uint8Array([1, 2, 3, 4]);
@@ -431,5 +432,59 @@ describe("resolveEngines", () => {
     expect(() => resolveEngines({}, ["not-a-real-engine"])).toThrow(
       /Unknown engine ID/
     );
+  });
+});
+
+describe("SinhaSpeechHttpAdapter", () => {
+  it("derives health URL from /transcribe or root URL", () => {
+    expect(
+      deriveHealthUrl("https://x--sinhaline-stt-whisper-web.modal.run/transcribe")
+    ).toBe("https://x--sinhaline-stt-whisper-web.modal.run/health");
+    expect(
+      deriveHealthUrl("https://x--sinhaline-stt-whisper-web.modal.run")
+    ).toBe("https://x--sinhaline-stt-whisper-web.modal.run/health");
+  });
+
+  it("warmup sends Bearer token to /health and never throws on network errors", async () => {
+    const okFetch = vi.fn(async () => new Response('{"ok":true}', { status: 200 }));
+    const adapter = new SinhaSpeechHttpAdapter({
+      endpointUrl: "https://x--sinhaline-stt-whisper-web.modal.run/transcribe",
+      token: "tok_secret",
+      fetchFn: okFetch
+    });
+
+    const okRes = await adapter.warmup();
+    expect(okRes.ok).toBe(true);
+    expect(okRes.status).toBe(200);
+    expect(okFetch).toHaveBeenCalledTimes(1);
+    const [url, init] = okFetch.mock.calls[0] as unknown as [string, RequestInit];
+    expect(url).toBe("https://x--sinhaline-stt-whisper-web.modal.run/health");
+    expect((init.headers as Record<string, string>).Authorization).toBe("Bearer tok_secret");
+
+    const failFetch = vi.fn(async () => {
+      throw new Error("network down");
+    });
+    const failAdapter = new SinhaSpeechHttpAdapter({
+      endpointUrl: "https://x--sinhaline-stt-whisper-web.modal.run/transcribe",
+      fetchFn: failFetch
+    });
+    const failRes = await failAdapter.warmup();
+    expect(failRes.ok).toBe(false);
+  });
+
+  it("passes an AbortSignal to fetch with custom timeoutMs", async () => {
+    const mockFetch = vi.fn(async () =>
+      new Response(JSON.stringify({ text: "ඔව්" }), { status: 200 })
+    );
+    const adapter = new SinhaSpeechHttpAdapter({
+      endpointUrl: "https://x--sinhaline-stt-whisper-web.modal.run/transcribe",
+      timeoutMs: 12_500,
+      fetchFn: mockFetch
+    });
+
+    const res = await adapter.transcribe(SAMPLE_AUDIO, "audio/webm");
+    expect(res.text).toBe("ඔව්");
+    const [, init] = mockFetch.mock.calls[0] as unknown as [string, RequestInit];
+    expect(init.signal).toBeInstanceOf(AbortSignal);
   });
 });

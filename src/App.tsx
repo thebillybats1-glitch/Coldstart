@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import type {
   AppSettings,
   Conversation,
@@ -17,7 +17,8 @@ import {
   fetchHealth,
   toSinhalaApi,
   transcribeAudio,
-  translateAndSuggestApi
+  translateAndSuggestApi,
+  warmupStt
 } from "./lib/api-client";
 import {
   clearAllAppData,
@@ -80,6 +81,7 @@ export function App() {
   const [busyLabel, setBusyLabel] = useState<string | null>(null);
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
   const [rerecordTurnId, setRerecordTurnId] = useState<string | null>(null);
+  const lastWarmupRef = useRef(0);
 
   const activeConversation = useMemo(() => {
     return (
@@ -112,6 +114,29 @@ export function App() {
         // Offline or dev server unavailable
       });
   }, []);
+
+  const requestSttWarmup = useCallback(() => {
+    if (!health?.availableEngines.includes("sinhaspeech-http")) return;
+    if (settings.sttEngine && settings.sttEngine !== "sinhaspeech-http") return;
+    const now = Date.now();
+    if (now - lastWarmupRef.current <= 120_000) return;
+    lastWarmupRef.current = now;
+    void warmupStt(settings.accessCode);
+  }, [health, settings.sttEngine, settings.accessCode]);
+
+  useEffect(() => {
+    requestSttWarmup();
+  }, [requestSttWarmup]);
+
+  useEffect(() => {
+    const onVisibilityChange = () => {
+      if (document.visibilityState === "visible") {
+        requestSttWarmup();
+      }
+    };
+    document.addEventListener("visibilitychange", onVisibilityChange);
+    return () => document.removeEventListener("visibilitychange", onVisibilityChange);
+  }, [requestSttWarmup]);
 
   const updateActiveConversation = (
     updater: (prev: Conversation) => Conversation
@@ -195,6 +220,15 @@ export function App() {
   ) => {
     setErrorMessage(null);
     setBusyLabel("Transcribing Sinhala...");
+    const usingSinhaSpeech =
+      settings.sttEngine === "sinhaspeech-http" ||
+      (!settings.sttEngine && health?.defaultEngine === "sinhaspeech-http");
+    const coldStartTimer = usingSinhaSpeech
+      ? window.setTimeout(() => {
+          setBusyLabel("Waking up speech engine (first use can take ~20s)...");
+        }, 6000)
+      : undefined;
+
     try {
       const stt = await transcribeAudio({
         blob,
@@ -203,6 +237,9 @@ export function App() {
         languageHint: "si-en",
         accessCode: settings.accessCode
       });
+      if (coldStartTimer !== undefined) {
+        window.clearTimeout(coldStartTimer);
+      }
 
       if (!stt.text.trim()) {
         setErrorMessage("No clear speech was detected. Try speaking closer to the phone mic.");
@@ -223,6 +260,9 @@ export function App() {
     } catch (err) {
       setErrorMessage(err instanceof Error ? err.message : "Translation failed.");
     } finally {
+      if (coldStartTimer !== undefined) {
+        window.clearTimeout(coldStartTimer);
+      }
       setBusyLabel(null);
     }
   };
@@ -404,6 +444,7 @@ export function App() {
             setScreen("reply");
           }}
           onRecordedAudio={handleRecordedAudio}
+          onRecordStart={requestSttWarmup}
           onSubmitTypedSinhala={handleTypedSinhala}
           rerecordTurnId={rerecordTurnId}
           onCancelRerecord={() => setRerecordTurnId(null)}

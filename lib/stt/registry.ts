@@ -176,12 +176,18 @@ function instantiateAdapter(
         fetchFn
       });
     }
-    case "sinhaspeech-http":
+    case "sinhaspeech-http": {
+      const parsedTimeout = Number.parseInt(env.SINHASPEECH_TIMEOUT_MS?.trim() ?? "", 10);
+      const timeoutMs =
+        Number.isFinite(parsedTimeout) && parsedTimeout > 0 ? parsedTimeout : undefined;
       return new SinhaSpeechHttpAdapter({
         endpointUrl: env.SINHASPEECH_API_URL!.trim(),
         token: env.SINHASPEECH_API_TOKEN,
+        timeoutMs,
+        healthUrl: env.SINHASPEECH_HEALTH_URL?.trim() || undefined,
         fetchFn
       });
+    }
     case "azure-speech": {
       const rawMode = env.AZURE_SPEECH_MODE?.trim().toLowerCase();
       const mode: AzureSpeechMode =
