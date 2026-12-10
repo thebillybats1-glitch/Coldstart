@@ -13,6 +13,7 @@ A mobile-first web app (PWA) for **Android (Chromium-based browsers)** that help
 - **Phase 1 (Complete):** Speech benchmark CLI (`npm run bench`), Sinhala NFC CER/WER metrics, Colab benchmark notebook, and 15-clip baseline results recorded in [Phase 1 Results](docs/PHASE1_RESULTS.md).
 - **Phase 2 (Complete & Deployed):** Mobile-first React + Tailwind frontend (`src/`) + backend serverless API (`api/`, `lib/api/`, `lib/llm/`, `lib/stt/`) with swappable STT (`gemini-flash-audio` default, optional `sinhaspeech-http`, Groq, Azure) and swappable LLM (`gemini` default, optional `anthropic`), deployed and verified live on Vercel.
 - **Phase 3 (Complete):** Hosted `SinhaSpeech/whisper-small-sinhala-run12-best` on Modal T4 GPU ([services/sinhaspeech-modal](services/sinhaspeech-modal/README.md)) wired into `SINHASPEECH_API_URL`, with automatic fallback to `gemini-flash-audio`, `/api/warmup` cold-start pre-warming, and `1.2%` CER / `1.88s` warm `p50` benchmark results in [Phase 3 Hosted STT](docs/PHASE3_HOSTED_STT.md).
+- **Phase 4 (Complete & Deployed):** Installable Android PWA (`vite-plugin-pwa`, maskable icons, Workbox offline shell with `/api/*` `NetworkOnly`), Sinhaline branding/splash, safe-area insets, 80px haptic hold-to-record, `Gemini fallback` turn badges, 5 conversation scenario presets with starter chips, and optional `si-LK` `speechSynthesis` read-aloud ([Phase 4 PWA & Mobile Polish](docs/PHASE4_PWA.md)).
 
 ## Documentation
 
@@ -20,6 +21,7 @@ A mobile-first web app (PWA) for **Android (Chromium-based browsers)** that help
 - [Phase 1 Speech Test Plan](docs/TEST_PLAN.md)
 - [Phase 1 Benchmark Results](docs/PHASE1_RESULTS.md)
 - [Phase 3 Hosted SinhaSpeech STT](docs/PHASE3_HOSTED_STT.md)
+- [Phase 4 PWA & Mobile Polish](docs/PHASE4_PWA.md)
 - [Modal SinhaSpeech Service](services/sinhaspeech-modal/README.md)
 - [Colab Whisper Benchmark Notebook](bench/colab_sinhaspeech_bench.ipynb)
 - [Environment Template](.env.example)

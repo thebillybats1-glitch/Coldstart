@@ -32,7 +32,9 @@ export const TranscribeResponseSchema = z.object({
   text: z.string(),
   confidence: z.number().min(0).max(1).optional(),
   engine: z.string().min(1),
-  latencyMs: z.number().nonnegative()
+  latencyMs: z.number().nonnegative(),
+  fallbackFrom: z.string().optional(),
+  fallbackReason: z.string().optional()
 });
 
 export const TranslateAndSuggestRequestSchema = z.object({

@@ -7,7 +7,17 @@
       content="width=device-width, initial-scale=1.0, viewport-fit=cover"
     />
     <meta name="theme-color" content="#0f766e" />
-    <title>Sinhaline — Sinhala Conversation Translator</title>
+    <meta
+      name="description"
+      content="Sinhaline — Mobile-first Sinhala and Singlish live conversation translator for international students and tourists in Sri Lanka."
+    />
+    <meta name="mobile-web-app-capable" content="yes" />
+    <meta name="apple-mobile-web-app-capable" content="yes" />
+    <meta name="apple-mobile-web-app-status-bar-style" content="default" />
+    <meta name="apple-mobile-web-app-title" content="Sinhaline" />
+    <link rel="icon" type="image/svg+xml" href="/favicon.svg" />
+    <link rel="apple-touch-icon" href="/apple-touch-icon.png" />
+    <title>Sinhaline — Sinhala Live Translator</title>
     <link rel="preconnect" href="https://fonts.googleapis.com" />
     <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
     <link
@@ -16,7 +26,25 @@
     />
   </head>
   <body class="bg-stone-50 text-stone-900 antialiased">
-    <div id="root"></div>
+    <div id="root">
+      <div
+        style="height:100dvh;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:14px;background:#fafaf9;color:#1c1917;font-family:Inter,system-ui,sans-serif;padding:24px;text-align:center;"
+      >
+        <svg width="68" height="68" viewBox="0 0 512 512" fill="none" aria-hidden="true">
+          <rect width="512" height="512" rx="116" fill="#0f766e" />
+          <path
+            d="M116 172C116 141.072 141.072 116 172 116H340C370.928 116 396 141.072 396 172V296C396 326.928 370.928 352 340 352H228L152 406C145.373 410.733 136 405.997 136 397.858V352H172C141.072 352 116 326.928 116 296V172Z"
+            fill="#ffffff"
+          />
+          <rect x="192" y="212" width="24" height="52" rx="12" fill="#0f766e" />
+          <rect x="244" y="176" width="24" height="124" rx="12" fill="#0f766e" />
+          <rect x="296" y="198" width="24" height="80" rx="12" fill="#0f766e" />
+          <circle cx="378" cy="134" r="24" fill="#f59e0b" />
+        </svg>
+        <div style="font-size:20px;font-weight:700;letter-spacing:-0.01em;">Sinhaline</div>
+        <div style="font-size:13px;color:#57534e;">Sinhala ↔ English live translator</div>
+      </div>
+    </div>
     <script type="module" src="/src/main.tsx"></script>
   </body>
 </html>

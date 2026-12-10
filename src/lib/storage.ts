@@ -1,4 +1,9 @@
-import type { AppSettings, Conversation, ReplyRegister } from "../../shared/types";
+import type {
+  AppSettings,
+  Conversation,
+  PresetId,
+  ReplyRegister
+} from "../../shared/types";
 
 const CONVERSATIONS_KEY = "st_conversations_v1";
 const ACTIVE_CONV_KEY = "st_active_conversation_v1";
@@ -16,6 +21,7 @@ export const DEFAULT_SETTINGS: AppSettings = {
 export function createConversation(params?: {
   title?: string;
   note?: string;
+  presetId?: PresetId;
   defaultRegister?: ReplyRegister;
 }): Conversation {
   const now = new Date().toISOString();
@@ -31,7 +37,8 @@ export function createConversation(params?: {
     updatedAt: now,
     defaultRegister: params?.defaultRegister ?? "polite",
     turns: [],
-    note: params?.note?.trim() || undefined
+    note: params?.note?.trim() || undefined,
+    presetId: params?.presetId
   };
 }
 

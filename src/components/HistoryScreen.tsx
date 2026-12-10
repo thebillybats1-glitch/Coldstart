@@ -1,22 +1,20 @@
 import React, { useState } from "react";
 import { ArrowLeft, MessageSquare, Plus, Trash2 } from "lucide-react";
-import type { Conversation } from "../../shared/types";
+import type { Conversation, PresetId } from "../../shared/types";
+import { CONVERSATION_PRESETS } from "../lib/presets";
 
 interface HistoryScreenProps {
   conversations: Conversation[];
   activeId: string;
   onSelectConversation: (id: string) => void;
-  onCreateConversation: (title: string, note: string) => void;
+  onCreateConversation: (
+    title: string,
+    note: string,
+    presetId?: PresetId
+  ) => void;
   onDeleteConversation: (id: string) => void;
   onBack: () => void;
 }
-
-const CONTEXT_PRESETS = [
-  { label: "Tuk-tuk / Bus", note: "Taking a tuk-tuk or bus in Sri Lanka" },
-  { label: "Landlord / Boarding", note: "Talking with my landlord about rent/room" },
-  { label: "Campus / Student", note: "University campus & classmates" },
-  { label: "Food / Shop", note: "Ordering food or buying groceries" }
-] as const;
 
 export function HistoryScreen({
   conversations,
@@ -28,18 +26,26 @@ export function HistoryScreen({
 }: HistoryScreenProps) {
   const [title, setTitle] = useState("");
   const [note, setNote] = useState("");
+  const [selectedPresetId, setSelectedPresetId] = useState<PresetId | undefined>(
+    undefined
+  );
   const [confirmDeleteId, setConfirmDeleteId] = useState<string | null>(null);
 
   const handleCreate = (e: React.FormEvent) => {
     e.preventDefault();
-    onCreateConversation(title.trim() || "New Conversation", note.trim());
+    onCreateConversation(
+      title.trim() || "New Conversation",
+      note.trim(),
+      selectedPresetId
+    );
     setTitle("");
     setNote("");
+    setSelectedPresetId(undefined);
   };
 
   return (
     <div className="flex h-full flex-col bg-stone-50">
-      <header className="flex items-center justify-between border-b border-stone-200 bg-white px-3 py-2.5">
+      <header className="flex items-center justify-between border-b border-stone-200 bg-white px-3 pb-2.5 pt-[max(0.625rem,env(safe-area-inset-top))]">
         <button
           type="button"
           onClick={onBack}
@@ -52,7 +58,7 @@ export function HistoryScreen({
         <div className="w-11" />
       </header>
 
-      <main className="flex-1 overflow-y-auto p-4 space-y-5">
+      <main className="flex-1 space-y-5 overflow-y-auto p-4 pb-[max(1rem,env(safe-area-inset-bottom))]">
         {/* New Conversation Form */}
         <form
           onSubmit={handleCreate}
@@ -71,24 +77,44 @@ export function HistoryScreen({
           <input
             type="text"
             value={note}
-            onChange={(e) => setNote(e.target.value)}
+            onChange={(e) => {
+              setNote(e.target.value);
+              if (!e.target.value.trim()) {
+                setSelectedPresetId(undefined);
+              }
+            }}
             placeholder="Optional context note (helps translation accuracy)"
             className="min-h-11 w-full rounded-xl border border-stone-300 px-3 text-sm focus:border-teal-600 focus:outline-none"
           />
-          <div className="flex flex-wrap gap-1.5">
-            {CONTEXT_PRESETS.map((preset) => (
-              <button
-                key={preset.label}
-                type="button"
-                onClick={() => {
-                  if (!title) setTitle(preset.label);
-                  setNote(preset.note);
-                }}
-                className="min-h-9 rounded-full border border-stone-200 bg-stone-50 px-3 text-xs text-stone-700 hover:bg-stone-100"
-              >
-                + {preset.label}
-              </button>
-            ))}
+          <div className="space-y-1">
+            <p className="text-[11px] font-medium text-stone-500">
+              Scenario presets (sets context + starter reply chips)
+            </p>
+            <div className="flex flex-wrap gap-1.5">
+              {CONVERSATION_PRESETS.map((preset) => {
+                const isSelected = selectedPresetId === preset.id;
+                return (
+                  <button
+                    key={preset.id}
+                    type="button"
+                    onClick={() => {
+                      if (!title.trim() || selectedPresetId !== undefined) {
+                        setTitle(preset.title);
+                      }
+                      setNote(preset.note);
+                      setSelectedPresetId(preset.id);
+                    }}
+                    className={`min-h-9 rounded-full border px-3 text-xs font-medium transition ${
+                      isSelected
+                        ? "border-teal-700 bg-teal-700 text-white"
+                        : "border-stone-200 bg-stone-50 text-stone-700 hover:bg-stone-100"
+                    }`}
+                  >
+                    + {preset.label}
+                  </button>
+                );
+              })}
+            </div>
           </div>
           <button
             type="submit"

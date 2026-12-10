@@ -1,6 +1,20 @@
-import React, { useState } from "react";
-import { ArrowLeft, Check, Maximize2, Minimize2, Sparkles } from "lucide-react";
+import React, { useEffect, useState } from "react";
+import {
+  ArrowLeft,
+  Check,
+  Maximize2,
+  Minimize2,
+  Sparkles,
+  Volume2,
+  VolumeX
+} from "lucide-react";
 import type { ReplyRegister, SuggestedReply } from "../../shared/types";
+import {
+  getSinhalaTtsStatus,
+  speakSinhala,
+  stopSpeaking,
+  subscribeVoicesChanged
+} from "../lib/tts";
 
 interface ReplyComposerProps {
   initialChip?: SuggestedReply;
@@ -44,10 +58,35 @@ export function ReplyComposer({
     initialChip?.tone === "casual" ? "casual" : defaultRegister
   );
   const [fullscreenCard, setFullscreenCard] = useState(false);
+  const [isSpeaking, setIsSpeaking] = useState(false);
+  const [ttsNotice, setTtsNotice] = useState<string | null>(null);
+  const [hasSinhalaVoice, setHasSinhalaVoice] = useState(
+    () => getSinhalaTtsStatus().hasSinhalaVoice
+  );
+
+  useEffect(() => {
+    const syncVoice = () => {
+      const status = getSinhalaTtsStatus();
+      setHasSinhalaVoice(status.hasSinhalaVoice);
+      if (status.hasSinhalaVoice) {
+        setTtsNotice(null);
+      }
+    };
+    syncVoice();
+    return subscribeVoicesChanged(syncVoice);
+  }, []);
+
+  useEffect(() => {
+    return () => {
+      stopSpeaking();
+    };
+  }, []);
 
   const handleGenerate = async (targetReg = register) => {
     const trimmed = englishText.trim();
     if (!trimmed || busy) return;
+    stopSpeaking();
+    setIsSpeaking(false);
     const res = await onGenerateSinhala(trimmed, targetReg);
     setSinhalaText(res.sinhalaText);
     setSinglishText(res.singlishText);
@@ -61,8 +100,31 @@ export function ReplyComposer({
     }
   };
 
+  const handleToggleSpeak = () => {
+    if (isSpeaking) {
+      stopSpeaking();
+      setIsSpeaking(false);
+      return;
+    }
+
+    const res = speakSinhala(sinhalaText, {
+      onEnd: () => setIsSpeaking(false),
+      onError: () => setIsSpeaking(false)
+    });
+
+    if (res.ok) {
+      setTtsNotice(null);
+      setIsSpeaking(true);
+    } else {
+      setIsSpeaking(false);
+      setTtsNotice(res.message);
+    }
+  };
+
   const handleSave = () => {
     if (!englishText.trim() || !sinhalaText.trim()) return;
+    stopSpeaking();
+    setIsSpeaking(false);
     onAddToConversation({
       englishText: englishText.trim(),
       sinhalaText: sinhalaText.trim(),
@@ -73,19 +135,38 @@ export function ReplyComposer({
 
   if (fullscreenCard && sinhalaText) {
     return (
-      <div className="flex h-full flex-col justify-between bg-stone-950 p-6 text-white">
-        <div className="flex items-center justify-between">
+      <div className="flex h-full flex-col justify-between bg-stone-950 px-5 pb-[max(1.5rem,env(safe-area-inset-bottom))] pt-[max(1.5rem,env(safe-area-inset-top))] text-white">
+        <div className="flex items-center justify-between gap-2">
           <span className="rounded-full bg-stone-800 px-3 py-1 text-xs text-stone-300">
             Show to other person
           </span>
-          <button
-            type="button"
-            onClick={() => setFullscreenCard(false)}
-            className="flex h-11 w-11 items-center justify-center rounded-xl bg-stone-800 text-white"
-            aria-label="Exit full screen card"
-          >
-            <Minimize2 className="h-5 w-5" />
-          </button>
+          <div className="flex items-center gap-2">
+            <button
+              type="button"
+              onClick={handleToggleSpeak}
+              className="inline-flex h-11 items-center gap-1.5 rounded-xl bg-stone-800 px-3 text-xs font-medium text-white"
+            >
+              {isSpeaking ? (
+                <>
+                  <VolumeX className="h-4 w-4 text-rose-300" />
+                  <span>Stop</span>
+                </>
+              ) : (
+                <>
+                  <Volume2 className="h-4 w-4 text-teal-300" />
+                  <span>{hasSinhalaVoice ? "Read aloud" : "No Sinhala voice"}</span>
+                </>
+              )}
+            </button>
+            <button
+              type="button"
+              onClick={() => setFullscreenCard(false)}
+              className="flex h-11 w-11 items-center justify-center rounded-xl bg-stone-800 text-white"
+              aria-label="Exit full screen card"
+            >
+              <Minimize2 className="h-5 w-5" />
+            </button>
+          </div>
         </div>
 
         <div className="my-auto space-y-5 text-center">
@@ -96,6 +177,11 @@ export function ReplyComposer({
             <p className="text-lg italic text-teal-300">{singlishText}</p>
           )}
           <p className="text-sm text-stone-400">{englishText}</p>
+          {ttsNotice && (
+            <p className="mx-auto max-w-xs rounded-xl bg-stone-900 px-3 py-2 text-xs text-amber-300">
+              {ttsNotice}
+            </p>
+          )}
         </div>
 
         <button
@@ -112,10 +198,13 @@ export function ReplyComposer({
 
   return (
     <div className="flex h-full flex-col bg-stone-50">
-      <header className="flex items-center justify-between border-b border-stone-200 bg-white px-3 py-2.5">
+      <header className="flex items-center justify-between border-b border-stone-200 bg-white px-3 pb-2.5 pt-[max(0.625rem,env(safe-area-inset-top))]">
         <button
           type="button"
-          onClick={onBack}
+          onClick={() => {
+            stopSpeaking();
+            onBack();
+          }}
           aria-label="Back to conversation"
           className="flex h-11 min-w-11 items-center justify-center rounded-xl text-stone-700 hover:bg-stone-100"
         >
@@ -125,7 +214,7 @@ export function ReplyComposer({
         <div className="w-11" />
       </header>
 
-      <main className="flex-1 overflow-y-auto p-4 space-y-4">
+      <main className="flex-1 space-y-4 overflow-y-auto p-4">
         {/* English Input */}
         <div className="space-y-2 rounded-2xl border border-stone-200 bg-white p-3.5 shadow-xs">
           <label
@@ -144,8 +233,8 @@ export function ReplyComposer({
           />
 
           {/* Tone / Register Selector */}
-          <div className="flex items-center justify-between gap-2 pt-1">
-            <div className="flex gap-1.5">
+          <div className="flex flex-wrap items-center justify-between gap-2 pt-1">
+            <div className="flex flex-wrap gap-1.5">
               {REGISTERS.map((r) => (
                 <button
                   key={r.id}
@@ -183,19 +272,42 @@ export function ReplyComposer({
 
         {/* High-Contrast Show Card */}
         <div className="rounded-3xl border-2 border-teal-700 bg-white p-5 shadow-sm">
-          <div className="mb-3 flex items-center justify-between">
+          <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
             <span className="text-xs font-semibold uppercase tracking-wide text-teal-800">
               Show Phone Screen
             </span>
             {sinhalaText && (
-              <button
-                type="button"
-                onClick={() => setFullscreenCard(true)}
-                className="inline-flex min-h-9 items-center gap-1 rounded-lg bg-teal-50 px-2.5 text-xs font-medium text-teal-800 hover:bg-teal-100"
-              >
-                <Maximize2 className="h-3.5 w-3.5" />
-                <span>Full screen</span>
-              </button>
+              <div className="flex items-center gap-1.5">
+                <button
+                  type="button"
+                  onClick={handleToggleSpeak}
+                  className={`inline-flex min-h-9 items-center gap-1 rounded-lg px-2.5 text-xs font-medium ${
+                    hasSinhalaVoice
+                      ? "bg-stone-100 text-stone-800 hover:bg-stone-200"
+                      : "bg-amber-50 text-amber-800 hover:bg-amber-100"
+                  }`}
+                >
+                  {isSpeaking ? (
+                    <>
+                      <VolumeX className="h-3.5 w-3.5 text-rose-600" />
+                      <span>Stop</span>
+                    </>
+                  ) : (
+                    <>
+                      <Volume2 className="h-3.5 w-3.5" />
+                      <span>Read aloud</span>
+                    </>
+                  )}
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setFullscreenCard(true)}
+                  className="inline-flex min-h-9 items-center gap-1 rounded-lg bg-teal-50 px-2.5 text-xs font-medium text-teal-800 hover:bg-teal-100"
+                >
+                  <Maximize2 className="h-3.5 w-3.5" />
+                  <span>Full screen</span>
+                </button>
+              </div>
             )}
           </div>
 
@@ -213,6 +325,11 @@ export function ReplyComposer({
                     {singlishText}
                   </p>
                 </div>
+              )}
+              {ttsNotice && (
+                <p className="rounded-xl border border-amber-200 bg-amber-50 px-3 py-2 text-xs text-amber-900">
+                  {ttsNotice}
+                </p>
               )}
             </div>
           ) : (

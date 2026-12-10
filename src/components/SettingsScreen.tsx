@@ -1,15 +1,27 @@
-import React, { useState } from "react";
-import { ArrowLeft, CheckCircle2, Lock, Trash2 } from "lucide-react";
+import React, { useEffect, useState } from "react";
+import {
+  ArrowLeft,
+  CheckCircle2,
+  Download,
+  Lock,
+  Trash2,
+  Volume2
+} from "lucide-react";
 import type {
   AppSettings,
   HealthResponse,
   ReplyRegister,
   TextSize
 } from "../../shared/types";
+import { getSinhalaTtsStatus, subscribeVoicesChanged } from "../lib/tts";
+import { SinhalineLogo } from "./SinhalineLogo";
 
 interface SettingsScreenProps {
   settings: AppSettings;
   health: HealthResponse | null;
+  canInstall: boolean;
+  isInstalled: boolean;
+  onPromptInstall: () => Promise<boolean>;
   onUpdateSettings: (next: AppSettings) => void;
   onClearAllData: () => void;
   onBack: () => void;
@@ -21,11 +33,21 @@ const REGISTERS: readonly ReplyRegister[] = ["casual", "polite", "formal"];
 export function SettingsScreen({
   settings,
   health,
+  canInstall,
+  isInstalled,
+  onPromptInstall,
   onUpdateSettings,
   onClearAllData,
   onBack
 }: SettingsScreenProps) {
   const [confirmClear, setConfirmClear] = useState(false);
+  const [ttsStatus, setTtsStatus] = useState(() => getSinhalaTtsStatus());
+
+  useEffect(() => {
+    const sync = () => setTtsStatus(getSinhalaTtsStatus());
+    sync();
+    return subscribeVoicesChanged(sync);
+  }, []);
 
   const update = (patch: Partial<AppSettings>) => {
     onUpdateSettings({ ...settings, ...patch });
@@ -35,7 +57,7 @@ export function SettingsScreen({
 
   return (
     <div className="flex h-full flex-col bg-stone-50">
-      <header className="flex items-center justify-between border-b border-stone-200 bg-white px-3 py-2.5">
+      <header className="flex items-center justify-between border-b border-stone-200 bg-white px-3 pb-2.5 pt-[max(0.625rem,env(safe-area-inset-top))]">
         <button
           type="button"
           onClick={onBack}
@@ -48,7 +70,38 @@ export function SettingsScreen({
         <div className="w-11" />
       </header>
 
-      <main className="flex-1 overflow-y-auto p-4 space-y-4">
+      <main className="flex-1 space-y-4 overflow-y-auto p-4 pb-[max(1rem,env(safe-area-inset-bottom))]">
+        {/* App Brand & Install */}
+        <section className="rounded-2xl border border-stone-200 bg-white p-4 shadow-xs space-y-3">
+          <div className="flex items-center justify-between gap-3">
+            <div className="flex items-center gap-3">
+              <SinhalineLogo className="h-10 w-10 shrink-0" />
+              <div>
+                <p className="text-sm font-semibold text-stone-900">Sinhaline</p>
+                <p className="text-xs text-stone-500">
+                  Sinhala & Singlish live translator
+                </p>
+              </div>
+            </div>
+            {isInstalled && (
+              <span className="rounded-full bg-teal-50 px-2.5 py-1 text-[11px] font-semibold text-teal-800">
+                Installed
+              </span>
+            )}
+          </div>
+
+          {canInstall && (
+            <button
+              type="button"
+              onClick={() => void onPromptInstall()}
+              className="flex min-h-11 w-full items-center justify-center gap-2 rounded-xl bg-teal-700 px-4 text-sm font-semibold text-white hover:bg-teal-800"
+            >
+              <Download className="h-4 w-4" />
+              <span>Install Sinhaline App</span>
+            </button>
+          )}
+        </section>
+
         {/* Backend Status */}
         <section className="rounded-2xl border border-stone-200 bg-white p-4 shadow-xs space-y-2">
           <div className="flex items-center gap-2 text-sm font-semibold text-stone-900">
@@ -58,7 +111,7 @@ export function SettingsScreen({
             <span>Backend Status</span>
           </div>
           {health ? (
-            <div className="text-xs text-stone-600 space-y-1">
+            <div className="space-y-1 text-xs text-stone-600">
               <p>
                 Speech engines:{" "}
                 <span className="font-medium text-stone-800">
@@ -77,6 +130,21 @@ export function SettingsScreen({
           ) : (
             <p className="text-xs text-stone-500">Checking /api/health...</p>
           )}
+        </section>
+
+        {/* Sinhala Voice Read-Aloud Status */}
+        <section className="rounded-2xl border border-stone-200 bg-white p-4 shadow-xs space-y-1.5">
+          <div className="flex items-center gap-2 text-sm font-semibold text-stone-900">
+            <Volume2 className="h-4 w-4 text-teal-700" />
+            <span>Sinhala Read-Aloud Voice</span>
+          </div>
+          <p className="text-xs text-stone-600">
+            {ttsStatus.hasSinhalaVoice
+              ? `Ready: ${ttsStatus.voiceName} (${ttsStatus.voice?.lang})`
+              : ttsStatus.supported
+                ? "No Sinhala voice on this device. Install Sinhala in Android Speech Services to enable read-aloud, or use the Singlish guide."
+                : "Speech synthesis is not supported in this browser."}
+          </p>
         </section>
 
         {/* Speech Engine */}

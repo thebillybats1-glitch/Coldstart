@@ -6,6 +6,13 @@ export type ReplyTone = "polite" | "casual" | "short";
 
 export type TurnStatus = "transcribing" | "translating" | "ready" | "error";
 
+export type PresetId =
+  | "tuktuk"
+  | "cafe"
+  | "landlord"
+  | "shop"
+  | "directions";
+
 export interface Turn {
   id: string;
   speaker: Speaker;
@@ -16,6 +23,8 @@ export interface Turn {
   englishText: string;
   sttEngine?: string;
   sttConfidence?: number;
+  fallbackFrom?: string;
+  fallbackReason?: string;
   isUncertain?: boolean;
   uncertaintyNote?: string;
   userEdited?: boolean;
@@ -33,6 +42,7 @@ export interface Conversation {
   defaultRegister: ReplyRegister;
   turns: Turn[];
   note?: string;
+  presetId?: PresetId;
 }
 
 export interface SuggestedReply {

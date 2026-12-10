@@ -1,6 +1,11 @@
-import React, { useState } from "react";
-import { AlertTriangle, Mic, RefreshCw, X } from "lucide-react";
+import React, { useEffect, useState } from "react";
+import { AlertTriangle, Mic, RefreshCw, Volume2, VolumeX, X } from "lucide-react";
 import type { Turn } from "../../shared/types";
+import {
+  speakSinhala,
+  stopSpeaking,
+  subscribeVoicesChanged
+} from "../lib/tts";
 
 interface TurnDetailSheetProps {
   turn: Turn;
@@ -18,6 +23,20 @@ export function TurnDetailSheet({
   onStartRerecord
 }: TurnDetailSheetProps) {
   const [editedSinhala, setEditedSinhala] = useState(turn.sinhalaText);
+  const [isSpeaking, setIsSpeaking] = useState(false);
+  const [ttsNotice, setTtsNotice] = useState<string | null>(null);
+
+  useEffect(() => {
+    setEditedSinhala(turn.sinhalaText);
+  }, [turn.id, turn.sinhalaText]);
+
+  useEffect(() => {
+    const unsub = subscribeVoicesChanged(() => setTtsNotice(null));
+    return () => {
+      unsub();
+      stopSpeaking();
+    };
+  }, []);
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -26,10 +45,33 @@ export function TurnDetailSheet({
     await onSaveAndRetranslate(turn.id, trimmed);
   };
 
+  const handleToggleSpeak = () => {
+    if (isSpeaking) {
+      stopSpeaking();
+      setIsSpeaking(false);
+      return;
+    }
+
+    const res = speakSinhala(turn.sinhalaText, {
+      onEnd: () => setIsSpeaking(false),
+      onError: () => setIsSpeaking(false)
+    });
+    if (res.ok) {
+      setTtsNotice(null);
+      setIsSpeaking(true);
+    } else {
+      setIsSpeaking(false);
+      setTtsNotice(res.message);
+    }
+  };
+
   return (
     <div
       className="fixed inset-0 z-40 flex items-end justify-center bg-black/45 p-0 sm:items-center sm:p-4"
-      onClick={onClose}
+      onClick={() => {
+        stopSpeaking();
+        onClose();
+      }}
     >
       <div
         className="w-full max-w-lg rounded-t-3xl bg-white p-4 pb-[max(1.25rem,env(safe-area-inset-bottom))] shadow-xl sm:rounded-3xl"
@@ -50,13 +92,23 @@ export function TurnDetailSheet({
           </div>
           <button
             type="button"
-            onClick={onClose}
+            onClick={() => {
+              stopSpeaking();
+              onClose();
+            }}
             aria-label="Close details"
             className="flex h-10 w-10 items-center justify-center rounded-xl text-stone-500 hover:bg-stone-100"
           >
             <X className="h-5 w-5" />
           </button>
         </div>
+
+        {turn.fallbackFrom && (
+          <div className="mb-3 rounded-xl border border-sky-200 bg-sky-50 px-3 py-2 text-xs text-sky-900">
+            Used Gemini fallback ({turn.fallbackFrom} unavailable
+            {turn.fallbackReason ? `: ${turn.fallbackReason}` : ""}).
+          </div>
+        )}
 
         {turn.isUncertain && (
           <div className="mb-3 flex items-start gap-2 rounded-xl border border-amber-200 bg-amber-50 p-2.5 text-xs text-amber-900">
@@ -81,6 +133,7 @@ export function TurnDetailSheet({
               rows={3}
               value={editedSinhala}
               onChange={(e) => setEditedSinhala(e.target.value)}
+              readOnly={turn.speaker === "me"}
               className="font-sinhala w-full rounded-xl border border-stone-300 p-3 text-[18px] leading-relaxed text-stone-900 focus:border-teal-600 focus:outline-none"
             />
             {turn.originalSinhalaText &&
@@ -102,6 +155,33 @@ export function TurnDetailSheet({
               </p>
             )}
           </div>
+
+          {turn.speaker === "me" && (
+            <div className="space-y-2 pt-1">
+              <button
+                type="button"
+                onClick={handleToggleSpeak}
+                className="flex min-h-12 w-full items-center justify-center gap-2 rounded-xl border border-stone-300 bg-white px-4 text-sm font-semibold text-stone-800 hover:bg-stone-100"
+              >
+                {isSpeaking ? (
+                  <>
+                    <VolumeX className="h-4 w-4 text-rose-600" />
+                    <span>Stop reading aloud</span>
+                  </>
+                ) : (
+                  <>
+                    <Volume2 className="h-4 w-4 text-teal-700" />
+                    <span>Read aloud (Sinhala)</span>
+                  </>
+                )}
+              </button>
+              {ttsNotice && (
+                <p className="rounded-xl border border-amber-200 bg-amber-50 px-3 py-2 text-xs text-amber-900">
+                  {ttsNotice}
+                </p>
+              )}
+            </div>
+          )}
 
           {turn.speaker === "them" && (
             <div className="flex gap-2 pt-1">

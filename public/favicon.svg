@@ -1,0 +1,21 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512" fill="none">
+  <defs>
+    <linearGradient id="bg" x1="48" y1="32" x2="464" y2="480" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#14b8a6" />
+      <stop offset="55%" stop-color="#0f766e" />
+      <stop offset="100%" stop-color="#115e59" />
+    </linearGradient>
+  </defs>
+  <rect width="512" height="512" rx="116" fill="url(#bg)" />
+  <!-- Speech bubble -->
+  <path
+    d="M116 172C116 141.072 141.072 116 172 116H340C370.928 116 396 141.072 396 172V296C396 326.928 370.928 352 340 352H228L152 406C145.373 410.733 136 405.997 136 397.858V352H172C141.072 352 116 326.928 116 296V172Z"
+    fill="#ffffff"
+  />
+  <!-- Soundwave bars inside bubble -->
+  <rect x="192" y="212" width="24" height="52" rx="12" fill="#0f766e" />
+  <rect x="244" y="176" width="24" height="124" rx="12" fill="#0f766e" />
+  <rect x="296" y="198" width="24" height="80" rx="12" fill="#0f766e" />
+  <!-- Warm amber live accent dot -->
+  <circle cx="378" cy="134" r="24" fill="#f59e0b" />
+</svg>

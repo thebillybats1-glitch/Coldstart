@@ -8,27 +8,35 @@ import {
   Settings,
   ShieldCheck,
   Sparkles,
+  WifiOff,
   X
 } from "lucide-react";
 import type {
   AppSettings,
   Conversation,
+  PresetId,
   SuggestedReply,
   Turn
 } from "../../shared/types";
+import type { AppErrorState } from "../App";
 import { startAudioRecording, type ActiveRecording } from "../lib/audio";
+import { triggerHaptic } from "../lib/haptics";
+import { CONVERSATION_PRESETS } from "../lib/presets";
+import { SinhalineLogo } from "./SinhalineLogo";
 
 interface ConversationScreenProps {
   conversation: Conversation;
   settings: AppSettings;
+  isOnline: boolean;
   consentDismissed: boolean;
   onDismissConsent: () => void;
   suggestedReplies: SuggestedReply[];
   busyLabel: string | null;
-  errorMessage: string | null;
+  errorState: AppErrorState | null;
   onClearError: () => void;
   onOpenHistory: () => void;
   onOpenSettings: () => void;
+  onApplyPreset: (presetId: PresetId) => void;
   onSelectTurn: (turn: Turn) => void;
   onSelectSuggestedReply: (reply: SuggestedReply) => void;
   onOpenCustomReply: () => void;
@@ -39,17 +47,25 @@ interface ConversationScreenProps {
   onCancelRerecord: () => void;
 }
 
+function formatTimer(seconds: number): string {
+  const mins = Math.floor(seconds / 60);
+  const secs = seconds % 60;
+  return `${mins}:${secs.toString().padStart(2, "0")}`;
+}
+
 export function ConversationScreen({
   conversation,
   settings,
+  isOnline,
   consentDismissed,
   onDismissConsent,
   suggestedReplies,
   busyLabel,
-  errorMessage,
+  errorState,
   onClearError,
   onOpenHistory,
   onOpenSettings,
+  onApplyPreset,
   onSelectTurn,
   onSelectSuggestedReply,
   onOpenCustomReply,
@@ -93,7 +109,7 @@ export function ConversationScreen({
   }, []);
 
   const beginHold = async (e: React.PointerEvent<HTMLButtonElement>) => {
-    if (busyLabel || isRecording) return;
+    if (busyLabel || isRecording || !isOnline) return;
     onRecordStart?.();
     e.preventDefault();
     setMicError(null);
@@ -115,15 +131,18 @@ export function ConversationScreen({
         // User released while getUserMedia prompt was open
         const result = await rec.stop();
         if (result.durationMs >= 350 && result.blob.size > 0) {
+          triggerHaptic("stop");
           await onRecordedAudio(result.blob, result.mimeType, result.durationMs);
         }
         return;
       }
       recordingRef.current = rec;
       setIsRecording(true);
+      triggerHaptic("start");
     } catch (err) {
       pointerHeldRef.current = false;
       activePointerIdRef.current = null;
+      triggerHaptic("error");
       setMicError(err instanceof Error ? err.message : "Could not start recording.");
     }
   };
@@ -146,15 +165,18 @@ export function ConversationScreen({
 
     recordingRef.current = null;
     setIsRecording(false);
+    triggerHaptic("stop");
 
     try {
       const { blob, mimeType, durationMs } = await rec.stop();
       if (durationMs < 350 || blob.size < 200) {
+        triggerHaptic("error");
         setMicError("Recording was too short. Hold the button while speaking.");
         return;
       }
       await onRecordedAudio(blob, mimeType, durationMs);
     } catch (err) {
+      triggerHaptic("error");
       setMicError(err instanceof Error ? err.message : "Recording failed.");
     }
   };
@@ -168,10 +190,13 @@ export function ConversationScreen({
     await onSubmitTypedSinhala(cleaned);
   };
 
+  const activeErrorMessage = micError || errorState?.message || null;
+  const showAuthShortcut = !micError && Boolean(errorState?.isAuthError);
+
   return (
     <div className={`flex h-full flex-col bg-stone-50 text-scale-${settings.textSize}`}>
       {/* Header */}
-      <header className="sticky top-0 z-20 flex items-center justify-between border-b border-stone-200 bg-white/95 px-3 py-2.5 backdrop-blur">
+      <header className="sticky top-0 z-20 flex items-center justify-between border-b border-stone-200 bg-white/95 px-3 pb-2.5 pt-[max(0.625rem,env(safe-area-inset-top))] backdrop-blur">
         <button
           type="button"
           onClick={onOpenHistory}
@@ -181,15 +206,20 @@ export function ConversationScreen({
           <History className="h-5 w-5" />
         </button>
 
-        <div className="min-w-0 flex-1 px-2 text-center">
-          <h1 className="truncate text-base font-semibold text-stone-900">
-            {conversation.title}
-          </h1>
-          {conversation.note ? (
-            <p className="truncate text-xs text-teal-700">{conversation.note}</p>
-          ) : (
-            <p className="text-[11px] text-stone-500">Sinhaline · Sinhala ↔ English</p>
-          )}
+        <div className="flex min-w-0 flex-1 items-center justify-center gap-2 px-2">
+          <SinhalineLogo className="h-7 w-7 shrink-0" />
+          <div className="min-w-0 text-left">
+            <h1 className="truncate text-sm font-semibold text-stone-900">
+              {conversation.title}
+            </h1>
+            {conversation.note ? (
+              <p className="truncate text-[11px] text-teal-700">{conversation.note}</p>
+            ) : (
+              <p className="truncate text-[11px] text-stone-500">
+                Sinhaline · Sinhala ↔ English
+              </p>
+            )}
+          </div>
         </div>
 
         <button
@@ -203,7 +233,19 @@ export function ConversationScreen({
       </header>
 
       {/* Main Scrollable Thread */}
-      <main className="flex-1 overflow-y-auto px-3 py-3 space-y-3">
+      <main className="flex-1 space-y-3 overflow-y-auto px-3 py-3">
+        {!isOnline && (
+          <div className="flex items-start gap-2.5 rounded-2xl border border-amber-200 bg-amber-50 p-3 text-xs text-amber-950">
+            <WifiOff className="mt-0.5 h-4 w-4 shrink-0 text-amber-700" />
+            <div>
+              <p className="font-semibold">You are offline</p>
+              <p className="mt-0.5 text-amber-900">
+                Saved conversations and starter Sinhala cards still work. Reconnect to translate live speech.
+              </p>
+            </div>
+          </div>
+        )}
+
         {!consentDismissed && (
           <div className="rounded-2xl border border-teal-200 bg-teal-50/80 p-3 text-xs text-teal-950 shadow-xs">
             <div className="flex items-start gap-2.5">
@@ -227,13 +269,42 @@ export function ConversationScreen({
         )}
 
         {conversation.turns.length === 0 && !busyLabel && (
-          <div className="mx-auto my-8 max-w-sm rounded-2xl border border-dashed border-stone-300 bg-white p-5 text-center">
-            <p className="text-sm font-medium text-stone-800">
-              Ready to translate
-            </p>
-            <p className="mt-1 text-xs leading-relaxed text-stone-500">
-              Hold the button below while someone speaks Sinhala or Singlish. You will see the Sinhala transcript, English meaning, and quick replies.
-            </p>
+          <div className="mx-auto my-4 max-w-sm space-y-3 rounded-2xl border border-dashed border-stone-300 bg-white p-4 text-center">
+            <div className="flex justify-center">
+              <SinhalineLogo className="h-10 w-10" />
+            </div>
+            <div>
+              <p className="text-sm font-semibold text-stone-900">
+                Ready to translate
+              </p>
+              <p className="mt-1 text-xs leading-relaxed text-stone-500">
+                Hold the button below while someone speaks Sinhala or Singlish.
+              </p>
+            </div>
+            <div className="space-y-1.5 pt-1">
+              <p className="text-[11px] font-medium uppercase tracking-wide text-stone-500">
+                Quick scenario preset
+              </p>
+              <div className="flex flex-wrap justify-center gap-1.5">
+                {CONVERSATION_PRESETS.map((preset) => {
+                  const selected = conversation.presetId === preset.id;
+                  return (
+                    <button
+                      key={preset.id}
+                      type="button"
+                      onClick={() => onApplyPreset(preset.id)}
+                      className={`min-h-9 rounded-full border px-3 text-xs font-medium transition ${
+                        selected
+                          ? "border-teal-700 bg-teal-700 text-white"
+                          : "border-stone-200 bg-stone-50 text-stone-700 hover:bg-stone-100"
+                      }`}
+                    >
+                      {preset.label}
+                    </button>
+                  );
+                })}
+              </div>
+            </div>
           </div>
         )}
 
@@ -253,16 +324,26 @@ export function ConversationScreen({
                     : "rounded-tr-sm bg-teal-700 text-white"
                 }`}
               >
-                <div className="mb-1 flex items-center justify-between gap-2 text-[11px] opacity-75">
+                <div className="mb-1 flex flex-wrap items-center justify-between gap-1.5 text-[11px] opacity-85">
                   <span className="font-medium">
                     {isThem ? "Them (Sinhala)" : `You (${turn.register ?? "polite"})`}
                   </span>
-                  {turn.isUncertain && (
-                    <span className="inline-flex items-center gap-1 rounded-full bg-amber-100 px-1.5 py-0.5 font-medium text-amber-800">
-                      <AlertTriangle className="h-3 w-3" />
-                      Uncertain
-                    </span>
-                  )}
+                  <div className="flex flex-wrap items-center gap-1">
+                    {isThem && turn.fallbackFrom && (
+                      <span
+                        title={`Fallback from ${turn.fallbackFrom}`}
+                        className="inline-flex items-center rounded-full bg-sky-100 px-1.5 py-0.5 text-[10px] font-medium text-sky-800"
+                      >
+                        Gemini fallback
+                      </span>
+                    )}
+                    {turn.isUncertain && (
+                      <span className="inline-flex items-center gap-1 rounded-full bg-amber-100 px-1.5 py-0.5 text-[10px] font-medium text-amber-800">
+                        <AlertTriangle className="h-3 w-3" />
+                        Uncertain
+                      </span>
+                    )}
+                  </div>
                 </div>
 
                 {isThem ? (
@@ -315,7 +396,7 @@ export function ConversationScreen({
         })}
 
         {busyLabel && (
-          <div className="flex justify-start">
+          <div className="flex justify-start" role="status" aria-live="polite">
             <div className="inline-flex items-center gap-2 rounded-2xl border border-teal-200 bg-white px-3.5 py-2.5 text-sm text-teal-800 shadow-xs">
               <span className="h-2.5 w-2.5 animate-pulse rounded-full bg-teal-600" />
               <span>{busyLabel}</span>
@@ -327,10 +408,24 @@ export function ConversationScreen({
       </main>
 
       {/* Bottom Dock: Suggested Chips, Alerts, Hold-to-Record */}
-      <footer className="border-t border-stone-200 bg-white px-3 pb-[max(0.75rem,env(safe-area-inset-bottom))] pt-2.5 space-y-2">
-        {(errorMessage || micError) && (
-          <div className="flex items-start justify-between gap-2 rounded-xl border border-rose-200 bg-rose-50 px-3 py-2 text-xs text-rose-800">
-            <span>{micError || errorMessage}</span>
+      <footer className="space-y-2 border-t border-stone-200 bg-white px-3 pb-[max(0.75rem,env(safe-area-inset-bottom))] pt-2.5">
+        {activeErrorMessage && (
+          <div
+            role="alert"
+            className="flex items-start justify-between gap-2 rounded-xl border border-rose-200 bg-rose-50 px-3 py-2 text-xs text-rose-800"
+          >
+            <div className="flex-1 space-y-1">
+              <p>{activeErrorMessage}</p>
+              {showAuthShortcut && (
+                <button
+                  type="button"
+                  onClick={onOpenSettings}
+                  className="font-semibold text-rose-900 underline"
+                >
+                  Open Settings to enter access code
+                </button>
+              )}
+            </div>
             <button
               type="button"
               onClick={() => {
@@ -401,7 +496,7 @@ export function ConversationScreen({
             />
             <button
               type="submit"
-              disabled={!typedSinhala.trim() || Boolean(busyLabel)}
+              disabled={!typedSinhala.trim() || Boolean(busyLabel) || !isOnline}
               className="min-h-11 rounded-xl bg-teal-700 px-4 text-sm font-semibold text-white disabled:opacity-50"
             >
               Go
@@ -412,24 +507,28 @@ export function ConversationScreen({
         {/* Large Hold-to-Record Button */}
         <button
           type="button"
-          disabled={Boolean(busyLabel)}
+          disabled={Boolean(busyLabel) || !isOnline}
           onPointerDown={beginHold}
           onPointerUp={finishHold}
           onPointerCancel={finishHold}
           onContextMenu={(e) => e.preventDefault()}
-          className={`no-touch-callout flex h-16 w-full items-center justify-center gap-3 rounded-2xl text-base font-semibold shadow-sm transition ${
+          className={`no-touch-callout flex h-20 w-full items-center justify-center gap-3 rounded-2xl px-4 text-base font-semibold shadow-sm transition ${
             isRecording
-              ? "bg-rose-600 text-white ring-4 ring-rose-200"
-              : "bg-teal-700 text-white hover:bg-teal-800 active:bg-teal-900 disabled:opacity-60"
+              ? "scale-[0.99] bg-rose-600 text-white ring-4 ring-rose-200"
+              : "bg-teal-700 text-white hover:bg-teal-800 active:scale-[0.99] active:bg-teal-900 disabled:opacity-55"
           }`}
         >
-          <Mic className={`h-6 w-6 ${isRecording ? "animate-pulse" : ""}`} />
-          <span>
+          <Mic className={`h-6 w-6 shrink-0 ${isRecording ? "animate-pulse" : ""}`} />
+          <span className="truncate">
             {isRecording
-              ? `Recording (${elapsedSec}s) — Release to Translate`
-              : rerecordTurnId
-                ? "Hold to Re-record"
-                : "Hold to Record Sinhala"}
+              ? `Recording ${formatTimer(elapsedSec)} / 1:00 — Release`
+              : !isOnline
+                ? "Offline — Reconnect to Record"
+                : busyLabel
+                  ? busyLabel
+                  : rerecordTurnId
+                    ? "Hold to Re-record"
+                    : "Hold to Record Sinhala"}
           </span>
         </button>
 

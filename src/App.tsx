@@ -4,6 +4,7 @@ import type {
   Conversation,
   HealthResponse,
   HistoryTurn,
+  PresetId,
   ReplyRegister,
   SuggestedReply,
   Turn
@@ -14,12 +15,15 @@ import { ReplyComposer } from "./components/ReplyComposer";
 import { SettingsScreen } from "./components/SettingsScreen";
 import { TurnDetailSheet } from "./components/TurnDetailSheet";
 import {
+  ApiClientError,
   fetchHealth,
   toSinhalaApi,
   transcribeAudio,
   translateAndSuggestApi,
   warmupStt
 } from "./lib/api-client";
+import { triggerHaptic } from "./lib/haptics";
+import { getPresetById } from "./lib/presets";
 import {
   clearAllAppData,
   createConversation,
@@ -33,8 +37,14 @@ import {
   saveConversations,
   saveSettings
 } from "./lib/storage";
+import { usePwaInstall } from "./lib/usePwaInstall";
 
 type ActiveScreen = "conversation" | "reply" | "history" | "settings";
+
+export interface AppErrorState {
+  message: string;
+  isAuthError?: boolean;
+}
 
 function makeTurnId(): string {
   return typeof crypto !== "undefined" && typeof crypto.randomUUID === "function"
@@ -51,6 +61,24 @@ function buildHistoryWindow(turns: readonly Turn[], excludeTurnId?: string): His
       sinhalaText: t.sinhalaText,
       englishText: t.englishText
     }));
+}
+
+function getStarterRepliesForConversation(conv: Conversation): SuggestedReply[] {
+  if (conv.turns.length > 0) return [];
+  const preset = getPresetById(conv.presetId);
+  return preset ? [...preset.starterReplies] : [];
+}
+
+function toErrorState(err: unknown, fallbackMessage: string): AppErrorState {
+  if (err instanceof ApiClientError) {
+    return {
+      message: err.message,
+      isAuthError: err.status === 401
+    };
+  }
+  return {
+    message: err instanceof Error ? err.message : fallbackMessage
+  };
 }
 
 export function App() {
@@ -73,15 +101,25 @@ export function App() {
     loadConsentDismissed()
   );
   const [health, setHealth] = useState<HealthResponse | null>(null);
+  const [isOnline, setIsOnline] = useState<boolean>(() =>
+    typeof navigator !== "undefined" ? navigator.onLine : true
+  );
 
   const [screen, setScreen] = useState<ActiveScreen>("conversation");
   const [selectedTurn, setSelectedTurn] = useState<Turn | null>(null);
   const [replyChip, setReplyChip] = useState<SuggestedReply | undefined>(undefined);
-  const [suggestedReplies, setSuggestedReplies] = useState<SuggestedReply[]>([]);
+  const [suggestedReplies, setSuggestedReplies] = useState<SuggestedReply[]>(() => {
+    const loaded = loadConversations();
+    const saved = loadActiveConversationId();
+    const initial =
+      (saved ? loaded.find((c) => c.id === saved) : undefined) ?? loaded[0];
+    return initial ? getStarterRepliesForConversation(initial) : [];
+  });
   const [busyLabel, setBusyLabel] = useState<string | null>(null);
-  const [errorMessage, setErrorMessage] = useState<string | null>(null);
+  const [errorState, setErrorState] = useState<AppErrorState | null>(null);
   const [rerecordTurnId, setRerecordTurnId] = useState<string | null>(null);
   const lastWarmupRef = useRef(0);
+  const { canInstall, isInstalled, promptInstall } = usePwaInstall();
 
   const activeConversation = useMemo(() => {
     return (
@@ -108,21 +146,34 @@ export function App() {
   }, [settings]);
 
   useEffect(() => {
+    const onOnline = () => setIsOnline(true);
+    const onOffline = () => setIsOnline(false);
+    window.addEventListener("online", onOnline);
+    window.addEventListener("offline", onOffline);
+    return () => {
+      window.removeEventListener("online", onOnline);
+      window.removeEventListener("offline", onOffline);
+    };
+  }, []);
+
+  useEffect(() => {
+    if (!isOnline) return;
     void fetchHealth()
       .then((res) => setHealth(res))
       .catch(() => {
         // Offline or dev server unavailable
       });
-  }, []);
+  }, [isOnline]);
 
   const requestSttWarmup = useCallback(() => {
+    if (!isOnline) return;
     if (!health?.availableEngines.includes("sinhaspeech-http")) return;
     if (settings.sttEngine && settings.sttEngine !== "sinhaspeech-http") return;
     const now = Date.now();
     if (now - lastWarmupRef.current <= 120_000) return;
     lastWarmupRef.current = now;
     void warmupStt(settings.accessCode);
-  }, [health, settings.sttEngine, settings.accessCode]);
+  }, [isOnline, health, settings.sttEngine, settings.accessCode]);
 
   useEffect(() => {
     requestSttWarmup();
@@ -151,6 +202,8 @@ export function App() {
     audioMs?: number;
     sttEngine?: string;
     sttConfidence?: number;
+    fallbackFrom?: string;
+    fallbackReason?: string;
     replaceTurnId?: string;
   }) => {
     setBusyLabel("Translating...");
@@ -180,6 +233,8 @@ export function App() {
             englishText: translated.englishText,
             sttEngine: params.sttEngine ?? t.sttEngine,
             sttConfidence: params.sttConfidence ?? t.sttConfidence,
+            fallbackFrom: params.fallbackFrom,
+            fallbackReason: params.fallbackReason,
             isUncertain: translated.isUncertain,
             uncertaintyNote: translated.uncertaintyNote,
             status: "ready"
@@ -199,6 +254,8 @@ export function App() {
         englishText: translated.englishText,
         sttEngine: params.sttEngine,
         sttConfidence: params.sttConfidence,
+        fallbackFrom: params.fallbackFrom,
+        fallbackReason: params.fallbackReason,
         isUncertain: translated.isUncertain,
         uncertaintyNote: translated.uncertaintyNote,
         status: "ready"
@@ -218,7 +275,15 @@ export function App() {
     mimeType: string,
     durationMs: number
   ) => {
-    setErrorMessage(null);
+    setErrorState(null);
+    if (!isOnline) {
+      triggerHaptic("error");
+      setErrorState({
+        message: "You are offline. Reconnect to transcribe and translate speech."
+      });
+      return;
+    }
+
     setBusyLabel("Transcribing Sinhala...");
     const usingSinhaSpeech =
       settings.sttEngine === "sinhaspeech-http" ||
@@ -242,7 +307,10 @@ export function App() {
       }
 
       if (!stt.text.trim()) {
-        setErrorMessage("No clear speech was detected. Try speaking closer to the phone mic.");
+        triggerHaptic("error");
+        setErrorState({
+          message: "No clear speech was detected. Try speaking closer to the phone mic."
+        });
         setBusyLabel(null);
         return;
       }
@@ -255,10 +323,13 @@ export function App() {
         audioMs: durationMs,
         sttEngine: stt.engine,
         sttConfidence: stt.confidence,
+        fallbackFrom: stt.fallbackFrom,
+        fallbackReason: stt.fallbackReason,
         replaceTurnId: targetReplaceId
       });
     } catch (err) {
-      setErrorMessage(err instanceof Error ? err.message : "Translation failed.");
+      triggerHaptic("error");
+      setErrorState(toErrorState(err, "Translation failed."));
     } finally {
       if (coldStartTimer !== undefined) {
         window.clearTimeout(coldStartTimer);
@@ -268,14 +339,20 @@ export function App() {
   };
 
   const handleTypedSinhala = async (sinhalaText: string) => {
-    setErrorMessage(null);
+    setErrorState(null);
+    if (!isOnline) {
+      setErrorState({
+        message: "You are offline. Reconnect to translate new Sinhala text."
+      });
+      return;
+    }
     try {
       await processSinhalaTranscript({
         sinhalaText,
         sttEngine: "manual-input"
       });
     } catch (err) {
-      setErrorMessage(err instanceof Error ? err.message : "Translation failed.");
+      setErrorState(toErrorState(err, "Translation failed."));
     } finally {
       setBusyLabel(null);
     }
@@ -285,7 +362,7 @@ export function App() {
     turnId: string,
     editedSinhala: string
   ) => {
-    setErrorMessage(null);
+    setErrorState(null);
     setBusyLabel("Re-translating...");
     try {
       const history = buildHistoryWindow(activeConversation.turns, turnId);
@@ -317,7 +394,7 @@ export function App() {
       setSuggestedReplies(translated.suggestedReplies);
       setSelectedTurn(null);
     } catch (err) {
-      setErrorMessage(err instanceof Error ? err.message : "Re-translation failed.");
+      setErrorState(toErrorState(err, "Re-translation failed."));
     } finally {
       setBusyLabel(null);
     }
@@ -327,7 +404,7 @@ export function App() {
     englishText: string,
     register: ReplyRegister
   ) => {
-    setErrorMessage(null);
+    setErrorState(null);
     setBusyLabel("Translating reply...");
     try {
       const history = buildHistoryWindow(activeConversation.turns);
@@ -339,8 +416,8 @@ export function App() {
         accessCode: settings.accessCode
       });
     } catch (err) {
-      const msg = err instanceof Error ? err.message : "Could not translate reply.";
-      setErrorMessage(msg);
+      const nextErr = toErrorState(err, "Could not translate reply.");
+      setErrorState(nextErr);
       throw err;
     } finally {
       setBusyLabel(null);
@@ -374,15 +451,38 @@ export function App() {
     setScreen("conversation");
   };
 
-  const handleCreateConversation = (title: string, note: string) => {
+  const handleApplyPreset = (presetId: PresetId) => {
+    const preset = getPresetById(presetId);
+    if (!preset) return;
+    const now = new Date().toISOString();
+    updateActiveConversation((conv) => ({
+      ...conv,
+      title:
+        conv.turns.length === 0 &&
+        (conv.title === "New Conversation" || Boolean(conv.presetId))
+          ? preset.title
+          : conv.title,
+      note: preset.note,
+      presetId: preset.id,
+      updatedAt: now
+    }));
+    setSuggestedReplies([...preset.starterReplies]);
+  };
+
+  const handleCreateConversation = (
+    title: string,
+    note: string,
+    presetId?: PresetId
+  ) => {
     const created = createConversation({
       title,
       note,
+      presetId,
       defaultRegister: settings.defaultRegister
     });
     setConversations((prev) => [created, ...prev]);
     setActiveId(created.id);
-    setSuggestedReplies([]);
+    setSuggestedReplies(getStarterRepliesForConversation(created));
     setScreen("conversation");
   };
 
@@ -394,10 +494,13 @@ export function App() {
           defaultRegister: settings.defaultRegister
         });
         setActiveId(fresh.id);
+        setSuggestedReplies([]);
         return [fresh];
       }
       if (activeId === id) {
-        setActiveId(remaining[0]!.id);
+        const nextActive = remaining[0]!;
+        setActiveId(nextActive.id);
+        setSuggestedReplies(getStarterRepliesForConversation(nextActive));
       }
       return remaining;
     });
@@ -412,6 +515,7 @@ export function App() {
     setConsentDismissed(false);
     setSuggestedReplies([]);
     setSelectedTurn(null);
+    setErrorState(null);
     setScreen("conversation");
   };
 
@@ -421,6 +525,7 @@ export function App() {
         <ConversationScreen
           conversation={activeConversation}
           settings={settings}
+          isOnline={isOnline}
           consentDismissed={consentDismissed}
           onDismissConsent={() => {
             setConsentDismissed(true);
@@ -428,18 +533,19 @@ export function App() {
           }}
           suggestedReplies={suggestedReplies}
           busyLabel={busyLabel}
-          errorMessage={errorMessage}
-          onClearError={() => setErrorMessage(null)}
+          errorState={errorState}
+          onClearError={() => setErrorState(null)}
           onOpenHistory={() => setScreen("history")}
           onOpenSettings={() => setScreen("settings")}
+          onApplyPreset={handleApplyPreset}
           onSelectTurn={(t) => setSelectedTurn(t)}
           onSelectSuggestedReply={(chip) => {
-            setErrorMessage(null);
+            setErrorState(null);
             setReplyChip(chip);
             setScreen("reply");
           }}
           onOpenCustomReply={() => {
-            setErrorMessage(null);
+            setErrorState(null);
             setReplyChip(undefined);
             setScreen("reply");
           }}
@@ -457,11 +563,11 @@ export function App() {
           defaultRegister={settings.defaultRegister}
           showSinglish={settings.showSinglish}
           busy={Boolean(busyLabel)}
-          errorMessage={errorMessage}
+          errorMessage={errorState?.message ?? null}
           onGenerateSinhala={handleGenerateSinhalaReply}
           onAddToConversation={handleAddMyTurn}
           onBack={() => {
-            setErrorMessage(null);
+            setErrorState(null);
             setScreen("conversation");
           }}
         />
@@ -473,7 +579,10 @@ export function App() {
           activeId={activeConversation.id}
           onSelectConversation={(id) => {
             setActiveId(id);
-            setSuggestedReplies([]);
+            const selected = conversations.find((c) => c.id === id);
+            setSuggestedReplies(
+              selected ? getStarterRepliesForConversation(selected) : []
+            );
             setScreen("conversation");
           }}
           onCreateConversation={handleCreateConversation}
@@ -486,6 +595,9 @@ export function App() {
         <SettingsScreen
           settings={settings}
           health={health}
+          canInstall={canInstall}
+          isInstalled={isInstalled}
+          onPromptInstall={promptInstall}
           onUpdateSettings={setSettings}
           onClearAllData={handleClearAll}
           onBack={() => setScreen("conversation")}
